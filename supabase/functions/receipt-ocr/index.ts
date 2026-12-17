@@ -12,7 +12,7 @@
 //   2. accept { image: <base64>, mimeType?: <"image/jpeg"...> }
 //   3. call Claude opus-4-8 with the image + a forced strict tool
 //      `record_receipt` so the model MUST return a validated object
-//   4. return { vendor, total, date, category, lineItems[], priceFlags[] }
+//   4. return { vendor, total, date, cardLast4, paymentMethod, category, lineItems[], priceFlags[] }
 //
 // priceFlags = AI price-matching: Claude flags any line item whose unit price
 // looks high for that item/category so the office can review before approving.
@@ -29,7 +29,10 @@ const ANTHROPIC_API_KEY = Deno.env.get('ANTHROPIC_API_KEY');
 // CORS: reflect only the app's own origins (audit S5) — never '*'. Re-bound per
 // request in the handler; a concurrent re-bind can only swap one allowlisted
 // origin for another, so it stays safe.
-const CORS_ORIGINS = ['https://round24.app', 'https://www.round24.app', 'http://localhost:5173', 'http://localhost:4173'];
+const CORS_ORIGINS = ['https://round24.app', 'https://www.round24.app', 'http://localhost:5173', 'http://localhost:4173',
+  // white-label builds (e.g. https://field.evolution24.net): ALLOWED_ORIGINS secret, comma-separated
+  ...(Deno.env.get('ALLOWED_ORIGINS') || '').split(',').map((s) => s.trim()).filter((s) => /^https:\/\/[a-z0-9.-]+$/i.test(s)),
+];
 const corsFor = (origin: string | null) => ({
   'Access-Control-Allow-Origin': origin && CORS_ORIGINS.includes(origin) ? origin : CORS_ORIGINS[0],
   'Vary': 'Origin',
@@ -51,6 +54,11 @@ const RECEIPT_TOOL = {
       date: { type: 'string', description: 'Purchase date as YYYY-MM-DD. Empty string if not on the receipt.' },
       cardLast4: { type: 'string', description: 'Last 4 digits of the card from the payment/tender line (e.g. "4471"). Empty string if not shown.' },
       cardBrand: { type: 'string', description: 'Card brand if shown (Visa, Mastercard, Amex, Discover). Empty string if not shown.' },
+      paymentMethod: {
+        type: 'string',
+        description: 'How it was paid, from the tender line: "debit" (DEBIT, PIN, checking), "credit" (CREDIT, or a card with no debit marking), "cash", "check", "ach" (on an invoice paid by bank transfer), or "unknown".',
+        enum: ['debit', 'credit', 'cash', 'check', 'ach', 'unknown'],
+      },
       category: {
         type: 'string',
         description: 'Best single spend category for the whole receipt.',
@@ -87,7 +95,7 @@ const RECEIPT_TOOL = {
         },
       },
     },
-    required: ['vendor', 'total', 'date', 'cardLast4', 'category', 'lineItems', 'priceFlags'],
+    required: ['vendor', 'total', 'date', 'cardLast4', 'paymentMethod', 'category', 'lineItems', 'priceFlags'],
   },
 };
 
@@ -96,6 +104,7 @@ const SYSTEM = [
   'You read a photo or PDF of a purchase receipt and return its contents via the record_receipt tool.',
   'Transcribe exactly what is printed — never invent items or prices.',
   'Read the payment/tender line and capture the last 4 digits of the card into cardLast4 (e.g. "VISA ************4471" or "XXXXXXXXXXXX4471" → "4471"), and the brand into cardBrand. Leave them empty only if no card digits are shown.',
+  'Set paymentMethod from the tender line: "debit" when it says DEBIT, PIN or US DEBIT; "credit" when it says CREDIT or shows a card without a debit marking; "cash" for CASH TENDERED; "check"/"ach" when an invoice says it was paid that way; otherwise "unknown".',
   'For price-matching: using your general knowledge of US hardware/supply retail prices, flag any line item whose unit price is clearly high for that item (roughly 25%+ over typical). Do not flag ordinary prices.',
   'Always call the record_receipt tool. If the image is not a readable receipt, return empty/zero fields.',
 ].join(' ');
@@ -171,6 +180,7 @@ Deno.serve(async (req) => {
       date: r.date || '',
       cardLast4: (r.cardLast4 || '').replace(/\D/g, '').slice(-4),
       cardBrand: r.cardBrand || '',
+      paymentMethod: ['debit', 'credit', 'cash', 'check', 'ach'].includes(r.paymentMethod || '') ? r.paymentMethod : '',
       category: r.category || 'general',
       lineItems: Array.isArray(r.lineItems) ? r.lineItems.map((li) => ({
         description: li.description || '', qty: num(li.qty, 1),
@@ -187,7 +197,7 @@ Deno.serve(async (req) => {
 });
 
 interface ReceiptResult {
-  vendor: string; total: number; date: string; cardLast4?: string; cardBrand?: string; category: string;
+  vendor: string; total: number; date: string; cardLast4?: string; cardBrand?: string; paymentMethod?: string; category: string;
   lineItems: Array<{ description: string; qty: number; unitPrice: number; amount: number }>;
   priceFlags: Array<{ item: string; paid: number; typical?: number; note: string }>;
 }

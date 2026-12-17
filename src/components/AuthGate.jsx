@@ -1,7 +1,9 @@
+import { BRAND } from '../brand/index.js';
 import { useState, useEffect, createContext, useContext } from 'react';
-import { supabase, isConfigured, signIn, signUp, signOut, getSession, onAuthChange, updatePassword, requestPasswordReset, fetchMembership, redeemInvite, inviteInfo, requestBeta, isPlatformAdmin, sendWelcomeEmail, getMyResident } from '../lib/backend/supabase.js';
+import { supabase, isConfigured, signIn, signUp, signOut, getSession, onAuthChange, updatePassword, requestPasswordReset, fetchMembership, redeemInvite, joinByEmailDomain, signInWithGoogle, inviteInfo, requestBeta, isPlatformAdmin, sendWelcomeEmail, getMyResident } from '../lib/backend/supabase.js';
 import { Mark, BrandLockup, IcGear, IcLogout, IcWrench, IcChart, IcBuilding, IcX, IcCheck, IcChevron, IcMapPin, IcMic, IcReceipt, IcShield } from './ui.jsx';
 import Platform from '../views/Platform.jsx';
+import { InstallApp } from './InstallApp.jsx';
 import ResidentHome from '../views/ResidentHome.jsx';
 
 // invite links land as ?invite=CODE. Capture it, stash it, strip it from the
@@ -19,6 +21,27 @@ function capturePendingInvite() {
     return localStorage.getItem(INVITE_KEY);
   } catch { return null; }
 }
+// a refused or cancelled Google sign-in comes back as ?error=…&error_description=…
+// (in the query or the hash). Read it once, strip it, and say it on the login.
+function captureAuthError() {
+  try {
+    const u = new URL(window.location.href);
+    const hash = new URLSearchParams(u.hash.replace(/^#/, ''));
+    const desc = u.searchParams.get('error_description') || hash.get('error_description');
+    const code = u.searchParams.get('error') || hash.get('error');
+    if (!desc && !code) return null;
+    ['error', 'error_code', 'error_description'].forEach((k) => u.searchParams.delete(k));
+    if (hash.has('error') || hash.has('error_description')) u.hash = '';
+    window.history.replaceState({}, '', u.pathname + (u.search || '') + (u.hash || ''));
+    return code === 'access_denied' && !/signup|database/i.test(desc || '')
+      ? 'Google sign-in was cancelled. Try again when you’re ready.'
+      : `Sign-in didn’t go through: ${(desc || code).replace(/\+/g, ' ')}`;
+  } catch { return null; }
+}
+
+// read once at load: React may run state initialisers twice, and this strips the URL
+const AUTH_ERROR = typeof window !== 'undefined' && isConfigured() ? captureAuthError() : null;
+
 const getPendingInvite = () => { try { return localStorage.getItem(INVITE_KEY); } catch { return null; } };
 const clearPendingInvite = () => { try { localStorage.removeItem(INVITE_KEY); } catch { /* no-op */ } };
 
@@ -64,6 +87,11 @@ export function AuthGate({ children }) {
       if (!m && getPendingInvite()) {
         try { await redeemInvite(getPendingInvite()); clearPendingInvite(); setInvite(null); m = await fetchMembership().catch(() => null); }
         catch { /* bad/used/expired invite — stays unonboarded */ }
+      }
+      // a company Google account → the workspace that claims its domain, as crew
+      if (!m) {
+        try { if (await joinByEmailDomain()) m = await fetchMembership().catch(() => null); }
+        catch { /* not set up on this database yet, or the address doesn't qualify */ }
       }
       // fetch any residency too — staff can ALSO live in a building they manage
       // (founder / crew-resident dual-hat). Without a seat it routes them to the
@@ -114,7 +142,7 @@ export function AuthGate({ children }) {
   }
 
   // an expired / already-used reset link arrives with ?reset=1 but no session
-  if (!session) return <Login invite={invite} notice={recovery ? 'That password reset link has expired or was already used — request a new one below.' : null} />;
+  if (!session) return <Login invite={invite} notice={recovery ? 'That password reset link has expired or was already used — request a new one below.' : AUTH_ERROR} />;
   if (recovery) return <PasswordRecovery onDone={finishRecovery} />;
   if (!memReady) {
     // don't flash the wrong toolset while the role loads
@@ -153,6 +181,8 @@ function NeedsAccess() {
   const [sent, setSent] = useState(false);
 
   useEffect(() => { isPlatformAdmin().then(setPlat).catch(() => setPlat(false)); }, []);
+  const [myEmail, setMyEmail] = useState('');
+  useEffect(() => { getSession().then((s) => setMyEmail(s?.user?.email || '')).catch(() => {}); }, []);
 
   // extract an org id from a pasted join link (or a bare id) → the resident flow
   const gotoJoin = (raw) => {
@@ -191,6 +221,29 @@ function NeedsAccess() {
           <button className="btn grad" style={{ marginTop: 12 }} onClick={() => gotoJoin(document.getElementById('join-paste')?.value || '')}>Continue</button>
           <p className="note" style={{ marginTop: 16 }}><a onClick={() => { try { localStorage.removeItem('caliper_product'); } catch { /* */ } window.location.reload(); }} style={{ color: 'var(--text-dim)', cursor: 'pointer' }}>Not a resident? Switch</a></p>
           <div style={{ marginTop: 14 }}><SignOutButton /></div>
+        </div>
+      </div>
+    );
+  }
+
+  // a white-label app is one company's: no beta requests, no other workspaces.
+  // Say plainly who it's for and what to do.
+  if (BRAND.whiteLabel && plat === false) {
+    const dom = BRAND.signIn?.domain;
+    const onDomain = dom && myEmail.toLowerCase().endsWith(`@${dom}`);
+    return (
+      <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', padding: 24 }}>
+        <div style={{ width: '100%', maxWidth: 360, textAlign: 'center' }}>
+          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 8 }}><BrandLockup /></div>
+          <div style={{ fontWeight: 800, fontSize: 17, marginTop: 12 }}>{onDomain ? 'Your account isn’t on the team yet' : `This app is for ${BRAND.company}`}</div>
+          <p style={{ color: 'var(--text-dim)', fontSize: 13.5, margin: '8px 0 16px', lineHeight: 1.5 }}>
+            {myEmail ? <>You’re signed in as <b>{myEmail}</b>. </> : null}
+            {onDomain
+              ? 'Ask the office to add you, then sign in again.'
+              : dom ? `Sign out, then sign in with your @${dom} Google account.` : 'Ask the office for an invite.'}
+          </p>
+          {inviteBox(code, setCode, join, busy, err)}
+          <div style={{ marginTop: 16 }}><button className="btn ghost" onClick={signOut}>Sign out</button></div>
         </div>
       </div>
     );
@@ -259,6 +312,19 @@ function NeedsAccess() {
   );
 }
 
+// an invite code still works on a white-label app (office staff off the domain)
+function inviteBox(code, setCode, join, busy, err) {
+  return (
+    <details style={{ textAlign: 'left' }}>
+      <summary className="note" style={{ cursor: 'pointer', textAlign: 'center' }}>Have an invite code?</summary>
+      {err && <div className="offline" style={{ marginTop: 10, color: 'var(--danger)', borderColor: 'color-mix(in srgb, var(--danger) 20%, transparent)', background: 'color-mix(in srgb, var(--danger) 7%, transparent)' }}>{err}</div>}
+      <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="INVITE CODE" aria-label="Invite code"
+        onKeyDown={(e) => e.key === 'Enter' && code && join()} style={{ ...inputStyle, marginTop: 10, textAlign: 'center', letterSpacing: '.15em', fontFamily: 'var(--mono)' }} />
+      <button className="btn grad" style={{ marginTop: 10 }} onClick={join} disabled={busy || !code}>{busy ? 'Joining…' : 'Join'}</button>
+    </details>
+  );
+}
+
 // ---- two products, one secure backend ----
 // Round24 Enterprise → commercial estates: office parks & towers, many tenants
 //                      and buildings (internal product key stays `portfolio`)
@@ -283,6 +349,7 @@ const BRANDS = {
   office: { chip: 'office', Icon: IcChart, tagline: 'The whole operation, around the clock.' },
   crew: { chip: 'crew', Icon: IcWrench, tagline: 'Clock in. Get your orders. Snap your receipts.' },
   community: { chip: 'community', Icon: IcBuilding, tagline: 'Your building, in your pocket.' },
+  field: { chip: 'field', Icon: IcWrench, tagline: BRAND.tagline },
 };
 // top-level product cards (the main page). Ordered as the ladder:
 // Pro (operators) → Enterprise (commercial estates) → Community (tenants).
@@ -477,6 +544,8 @@ function Login({ invite, notice }) {
   const reset = () => { localStorage.removeItem('caliper_product'); localStorage.removeItem('caliper_portal'); setProduct(null); setPortal(null); };
   const backToProducts = () => { localStorage.removeItem('caliper_product'); localStorage.removeItem('caliper_portal'); setPortal(null); setProduct(null); };
 
+  // a white-label app has one door: its own sign-in, no Round24 funnel or portals
+  if (BRAND.whiteLabel) return <LoginForm notice={notice} brand="field" invite={invite} />;
   if (beta) return <BetaRequest onBack={() => setBeta(false)} />;
   if (resolving) return (
     <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', color: 'var(--text-faint)', fontFamily: 'var(--font)', fontSize: 13, fontWeight: 700 }}>
@@ -657,9 +726,20 @@ function LoginForm({ brand, onSwitch, onBeta, invite, switchLabel, community = f
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
   const [resetSent, setResetSent] = useState(false);
+  // white-label Google sign-in: the button leads; the password form is one tap
+  // away for office staff who aren't on Google (and is opened for an invite)
+  const google = !!(BRAND.whiteLabel && BRAND.signIn?.google);
+  const pwMode = google ? (BRAND.signIn.password || 'secondary') : 'primary';
+  const [showPw, setShowPw] = useState(() => !google || !!invite || pwMode === 'primary');
   const b = BRANDS[brand] || BRANDS.office;
   const isSignup = mode === 'signup';
   const isForgot = mode === 'forgot';
+
+  const withGoogle = async () => {
+    setErr(null); setBusy(true);
+    try { await signInWithGoogle({ domain: BRAND.signIn?.domain }); }   // leaves the page on success
+    catch (e) { setErr(e.message || 'Could not reach Google. Check your connection and try again.'); setBusy(false); }
+  };
 
   const submit = async () => {
     setErr(null); setBusy(true);
@@ -711,10 +791,12 @@ function LoginForm({ brand, onSwitch, onBeta, invite, switchLabel, community = f
       <div style={{ width: '100%', maxWidth: 360 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'center', marginBottom: 8 }}>
           <BrandLockup />
-          <span className="chip" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <b.Icon width={12} height={12} />
-            {b.chip}
-          </span>
+          {!BRAND.whiteLabel && (
+            <span className="chip" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <b.Icon width={12} height={12} />
+              {b.chip}
+            </span>
+          )}
         </div>
         <p style={{ textAlign: 'center', color: 'var(--text-dim)', fontSize: 13, marginBottom: 20 }}>{b.tagline}</p>
 
@@ -726,6 +808,24 @@ function LoginForm({ brand, onSwitch, onBeta, invite, switchLabel, community = f
         {notice && !err && <div className="offline" style={{ color: 'var(--text)', borderColor: 'var(--line-strong)' }}>{notice}</div>}
         {err && <div className="offline" style={{ color: 'var(--danger)', borderColor: 'color-mix(in srgb, var(--danger) 20%, transparent)', background: 'color-mix(in srgb, var(--danger) 7%, transparent)' }}>{err}</div>}
 
+        {google && (
+          <>
+            <button type="button" className="btn google-btn" onClick={withGoogle} disabled={busy}>
+              <GoogleG /> {busy && !showPw ? 'Opening Google…' : 'Continue with Google'}
+            </button>
+            {BRAND.signIn?.domain && (
+              <p className="note" style={{ textAlign: 'center', margin: '8px 0 0' }}>Use your <b>@{BRAND.signIn.domain}</b> account.</p>
+            )}
+            {pwMode !== 'none' && !showPw && (
+              <p className="note" style={{ textAlign: 'center', marginTop: 14 }}>
+                <a onClick={() => { setShowPw(true); setErr(null); }} style={{ color: 'var(--text-dim)', cursor: 'pointer', fontWeight: 600 }}>Sign in with email and password instead</a>
+              </p>
+            )}
+            {showPw && pwMode !== 'none' && <div className="or-rule"><span>or</span></div>}
+          </>
+        )}
+
+        {showPw && (<>
         <div className="field-label">Email</div>
         <input value={email} onChange={(e) => setEmail(e.target.value)} type="email" autoComplete="email"
           onKeyDown={(e) => e.key === 'Enter' && submit()} style={inputStyle} />
@@ -749,12 +849,18 @@ function LoginForm({ brand, onSwitch, onBeta, invite, switchLabel, community = f
           </p>
         )}
 
+        </>)}
+
         {/* primary: switch sign-in ⇄ create, and the no-invite path — grouped together */}
         <div style={{ textAlign: 'center', marginTop: 16, display: 'flex', flexDirection: 'column', gap: 5 }}>
-          <a onClick={() => { setMode(isSignup ? 'signin' : 'signup'); setErr(null); }} style={{ color: 'var(--info)', cursor: 'pointer', fontSize: 13.5, fontWeight: 600 }}>
-            {isSignup ? 'Already have an account? Sign in' : community ? 'New here? Create your account' : 'Have an invite? Create your account'}
-          </a>
-          {community ? (
+          {showPw && (
+            <a onClick={() => { setMode(isSignup ? 'signin' : 'signup'); setErr(null); }} style={{ color: 'var(--info)', cursor: 'pointer', fontSize: 13.5, fontWeight: 600 }}>
+              {isSignup ? 'Already have an account? Sign in' : community ? 'New here? Create your account' : 'Have an invite? Create your account'}
+            </a>
+          )}
+          {BRAND.whiteLabel && BRAND.loginNote ? (
+            <span className="note" style={{ margin: 0 }}>{BRAND.loginNote}</span>
+          ) : community ? (
             <span className="note" style={{ margin: 0 }}>Joining a building? Open the link your management office shared.</span>
           ) : onBeta && (
             <span className="note" style={{ margin: 0 }}>
@@ -764,17 +870,23 @@ function LoginForm({ brand, onSwitch, onBeta, invite, switchLabel, community = f
         </div>
 
         {/* secondary: wrong persona */}
-        <div style={{ borderTop: '1px solid var(--line)', margin: '16px 0 0' }} />
-        <p className="note" style={{ textAlign: 'center', marginTop: 12 }}>
-          <a onClick={onSwitch} style={{ color: 'var(--text-dim)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            {switchLabel || 'Switch portal'}
-            <IcChevron width={12} height={12} />
-          </a>
-        </p>
+        {onSwitch && (
+          <>
+            <div style={{ borderTop: '1px solid var(--line)', margin: '16px 0 0' }} />
+            <p className="note" style={{ textAlign: 'center', marginTop: 12 }}>
+              <a onClick={onSwitch} style={{ color: 'var(--text-dim)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                {switchLabel || 'Switch portal'}
+                <IcChevron width={12} height={12} />
+              </a>
+            </p>
+          </>
+        )}
+
+        {BRAND.whiteLabel && <InstallApp compact />}
 
         {/* fine print: trust + legal, one muted line */}
         <p className="note" style={{ textAlign: 'center', marginTop: 14, color: 'var(--text-faint)', fontSize: 11 }}>
-          🔒 AES-256 encrypted · row-level security
+          🔒 AES-256 encrypted · row-level security{BRAND.whiteLabel && BRAND.poweredBy ? ' · powered by Round24' : ''}
           <br />
           <a href="/legal/terms.html" target="_blank" rel="noopener noreferrer" style={{ color: 'inherit' }}>Terms</a>
           {'  ·  '}
@@ -782,6 +894,18 @@ function LoginForm({ brand, onSwitch, onBeta, invite, switchLabel, community = f
         </p>
       </div>
     </div>
+  );
+}
+
+// Google's "G", in its own colours (their sign-in button guidelines)
+function GoogleG() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+      <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+    </svg>
   );
 }
 

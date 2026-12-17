@@ -37,7 +37,7 @@ verify_jwt = false
 # into Dashboard → Authentication → Email Templates. See docs/EMAIL-SETUP.md.
 [auth]
 site_url = "https://round24.app"
-additional_redirect_urls = ["https://round24.app/**", "https://www.round24.app/**", "https://round24.vercel.app/**", "https://caliper.solutions/**", "http://localhost:5173/**"]
+additional_redirect_urls = ["https://round24.app/**", "https://www.round24.app/**", "https://round24.vercel.app/**", "https://caliper.solutions/**", "https://field.evolution24.net/**", "http://localhost:5173/**"]
 
 # Auth mail from our own domain via Resend (lifts the shared-sender rate limit).
 # The password is read from the RESEND_API_KEY environment variable at push
@@ -51,6 +51,15 @@ user = "resend"
 pass = "env(RESEND_API_KEY)"
 admin_email = "hello@round24.app"
 sender_name = "Round24"
+
+# "Continue with Google" on white-label builds (Evolution24 Field). The client id
+# and secret come from the Google Cloud OAuth client (docs/GOOGLE-SIGNIN.md) and
+# are read from these environment variables at push time, like RESEND_API_KEY:
+# a push without them would switch Google sign-in off, so set them first.
+[auth.external.google]
+enabled = true
+client_id = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID)"
+secret = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET)"
 
 [auth.email.template.recovery]
 subject = "Reset your Round24 password"

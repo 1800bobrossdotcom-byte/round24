@@ -1,11 +1,14 @@
 import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { AuthGate, SignOutButton, AccountButton, useAuth } from './components/AuthGate.jsx';
+import { InstallPage } from './components/InstallApp.jsx';
 import TopStrip from './components/TopStrip.jsx';
 import { useStore } from './lib/store.js';
 import OrgLogo from './components/OrgLogo.jsx';
 import NotificationBell from './components/NotificationBell.jsx';
-import { Mark, BrandLockup, IcDash, IcClock, IcBuilding, IcUsers, IcImport, IcCal, IcWrench, IcReceipt, IcDoc, IcPlug, IcMore, IcBell, IcX, IcChat, IcGear, IcClip, IcShield, IcTag, IcChart, IcTable, IcChevron, IcTrend, IcSync } from './components/ui.jsx';
+import { Mark, BrandLockup, IcDash, IcClock, IcBuilding, IcUsers, IcImport, IcCal, IcWrench, IcReceipt, IcDoc, IcPlug, IcMore, IcBell, IcX, IcChat, IcGear, IcClip, IcShield, IcTag, IcChart, IcTable, IcChevron, IcTrend, IcSync, IcCreditCard } from './components/ui.jsx';
 import { isPlatformAdmin, isConfigured } from './lib/backend/supabase.js';
+import { BRAND } from './brand/index.js';
+import { brandTabs } from './brand/brands.js';
 // Direct-render views (special routes / My Home takeover) stay eager — they're
 // small and on critical paths. Every tab view is lazy-loaded so a cold start
 // (mobile-first users) ships only the shell + the first view, and the heavy
@@ -29,6 +32,7 @@ const Requests = lazy(() => import('./views/Requests.jsx'));
 const Residents = lazy(() => import('./views/Residents.jsx'));
 const Calendar = lazy(() => import('./views/Calendar.jsx'));
 const Purchases = lazy(() => import('./views/Purchases.jsx'));
+const Reconcile = lazy(() => import('./views/Reconcile.jsx'));
 const Documents = lazy(() => import('./views/Documents.jsx'));
 const Integrations = lazy(() => import('./views/Integrations.jsx'));
 const Access = lazy(() => import('./views/Access.jsx'));
@@ -89,6 +93,8 @@ const TABS = [
   { id: 'chat', label: 'Chat', Icon: IcChat, View: Chat, roles: ['admin', 'manager', 'tech', 'viewer'], cat: 'work', primary: true },
   { id: 'cal', label: 'Calendar', Icon: IcCal, View: Calendar, roles: ['admin', 'manager', 'viewer'], cat: 'work' },
   { id: 'pur', label: 'Purchases', Icon: IcReceipt, View: Purchases, roles: ['admin', 'manager', 'tech'], cat: 'money', primary: true },
+  // receipts ↔ the accounting system's bank register: match, chase what's missing, month-end report
+  { id: 'reconcile', label: 'Reconcile', Icon: IcCreditCard, View: Reconcile, roles: ['admin', 'manager'], cat: 'money' },
   { id: 'pnl', label: 'Per-door P&L', Icon: IcChart, View: Economics, roles: ['admin', 'manager', 'viewer'], cat: 'money' },
   // CAM is commercial-owner reconciliation → Enterprise (OWNER_TABS) only, not the maintenance Office.
   { id: 'statement', label: 'P&L statement', Icon: IcDoc, View: PLStatement, roles: ['admin', 'manager', 'viewer'], cat: 'money' },
@@ -119,6 +125,7 @@ const OWNER_TABS = [
   { id: 'cam', label: 'CAM', Icon: IcChart, View: CAM, cat: 'money' },
   { id: 'statement', label: 'P&L statement', Icon: IcDoc, View: PLStatement, cat: 'money' },
   { id: 'pur', label: 'Expenses', Icon: IcReceipt, View: Purchases, cat: 'money' },
+  { id: 'reconcile', label: 'Reconcile', Icon: IcCreditCard, View: Reconcile, cat: 'money' },
   { id: 'forecast', label: 'Forecast', Icon: IcTrend, View: Forecast, cat: 'money' },
   { id: 'wo', label: 'Maintenance', Icon: IcWrench, View: WorkOrders, cat: 'operations', primary: true },
   { id: 'maint', label: 'Schedule', Icon: IcClip, View: Maintenance, cat: 'operations' },
@@ -163,7 +170,9 @@ function Shell() {
   }
   // an unrecognized/empty role (stale membership, a role added server-side we
   // don't map yet) must never leave the shell tab-less — Settings is the floor.
-  const baseTabs = roleTabs.length ? roleTabs : TABS.filter((t) => t.id === 'settings');
+  const roleOrFloor = roleTabs.length ? roleTabs : TABS.filter((t) => t.id === 'settings');
+  // a white-label build shows its own menu (subset, order, labels) of what the role allows
+  const baseTabs = BRAND.whiteLabel ? brandTabs(BRAND, roleOrFloor, { crew: role === 'tech' }) : roleOrFloor;
   const tabs = [
     ...baseTabs,
     // resident dual-hat: staff who also live in a building get their Community home
@@ -253,6 +262,20 @@ function Shell() {
     return () => clearTimeout(t);
   }, [notice]);
 
+  // a white-label app is for its own workspace: anyone else signs in to Round24
+  if (BRAND.whiteLabel && BRAND.orgId && store.orgId && store.orgId !== BRAND.orgId) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', padding: 24 }}>
+        <div className="card" style={{ maxWidth: 420, textAlign: 'center' }}>
+          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}><BrandLockup /></div>
+          <p style={{ fontWeight: 700 }}>This app is for {BRAND.company}.</p>
+          <p className="note">Your workspace, {store.meta?.org}, is at <a href="https://round24.app" style={{ color: 'var(--info)' }}>round24.app</a>.</p>
+          <div style={{ marginTop: 14, display: 'flex', justifyContent: 'center' }}><SignOutButton /></div>
+        </div>
+      </div>
+    );
+  }
+
   // My Home is a room of its own — a dual-hat user who taps it leaves the ops
   // nav entirely for the clean Community surface, with one way back to work.
   // (A pure resident never reaches here; AuthGate gives them the full-screen home.)
@@ -267,7 +290,7 @@ function Shell() {
             <button className="btn ghost sm" style={{ width: 'auto' }} onClick={() => navigate(backTo)}>← Back to {backLabel}</button>
             <span style={{ flex: 1 }} />
             <OrgLogo logo={store.orgLogo} name={store.meta?.org} height={30}
-              fallback={<span style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 800 }}><Mark /> Round24</span>} />
+              fallback={<span style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 800 }}><Mark /> {BRAND.shortName}</span>} />
           </div>
           <ResidentHome resident={resident} embedded />
         </div>
@@ -288,7 +311,7 @@ function Shell() {
 
       {/* desktop side rail — grouped into collapsible categories */}
       <nav className="tabbar nav-desktop">
-        <div className="desk-brand"><Mark /> Round24</div>
+        <div className="desk-brand"><Mark /> {BRAND.shortName}</div>
         {navGroups.map((g) => {
           const hasActive = g.items.some((t) => t.id === tab);
           const open = !navCollapsed[g.id] || hasActive; // active category is always visible
@@ -313,7 +336,7 @@ function Shell() {
 
       <div style={{ flex: 1, minWidth: 0 }}>
         <header className="topbar">
-          <div className="brand"><OrgLogo logo={store.orgLogo} name={store.meta?.org} height={34} fallback={<><Mark /> Round24</>} /> <span className="sub" style={tab === 'myhome' ? { color: 'var(--accent)' } : undefined}>{tab === 'myhome' ? 'home' : orgKind === 'owner' ? 'portfolio' : role === 'tech' ? 'crew' : role === 'viewer' ? 'viewer' : 'office'}</span></div>
+          <div className="brand"><OrgLogo logo={store.orgLogo} name={store.meta?.org} height={34} fallback={<><Mark /> {BRAND.shortName}</>} /> <span className="sub" style={tab === 'myhome' ? { color: 'var(--accent)' } : undefined}>{tab === 'myhome' ? 'home' : orgKind === 'owner' ? 'portfolio' : role === 'tech' ? 'crew' : role === 'viewer' ? 'viewer' : 'office'}</span></div>
           <div className="spacer" />
           <div className="org-pill">{store.meta.org}</div>
           <NotificationBell store={store} navigate={navigate} />
@@ -386,9 +409,9 @@ function SplashIntro({ onDone, community = false }) {
   }, []);
   // heading home ≠ heading to work: the resident-facing launch drops the ops
   // tagline for a Community one.
-  const tag = community ? 'welcome home' : 'around the clock';
+  const tag = BRAND.whiteLabel ? BRAND.tagline : community ? 'welcome home' : 'around the clock';
   return (
-    <div className={`splash ${leaving ? 'leaving' : ''}`} onClick={finish} role="img" aria-label={`Round24 — ${tag}`}>
+    <div className={`splash ${leaving ? 'leaving' : ''}`} onClick={finish} role="img" aria-label={`${BRAND.appName} — ${tag}`}>
       <div className="splash-inner">
         <BrandLockup className="bl-hero" />
         <div className="splash-tag">{tag}</div>
@@ -410,6 +433,8 @@ export default function App() {
   // public resident request form: round24.app/?request=<orgId>[&b=<building>]
   // renders unauthenticated, before the login gate — residents have no account.
   const params = new URLSearchParams(window.location.search);
+  // /install: how to put the app on a phone, readable before signing in
+  if (window.location.pathname.replace(/\/+$/, '') === '/install') return <InstallPage />;
   const reqOrg = params.get('request');
   if (reqOrg) return <ResidentRequest orgId={reqOrg} building={params.get('b') || ''} />;
   // Round24 Community: round24.app/?join=<orgId>[&b=…] — resident signup +

@@ -1,7 +1,11 @@
+import { BRAND, brandLogo } from '../brand/index.js';
+import { getTheme } from '../lib/theme.js';
 // Round24 mark — a round that never quite closes (the patrol keeps going),
 // a tick at twelve, and the sweep head about to complete it. Drawn in
 // currentColor so it is white on night, black on paper, and any tenant ink.
 export function Mark({ className = 'mark' }) {
+  // a white-label build shows its own mark wherever Round24's would be
+  if (BRAND.whiteLabel && BRAND.mark) return <img className={className} src={BRAND.mark} alt="" aria-hidden="true" />;
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square">
       {/* pathLength=1 normalizes each stroke so the draw-in animation
@@ -17,6 +21,13 @@ export function Mark({ className = 'mark' }) {
 // in, then the wordmark reveals. Purely CSS (see .brand-lockup in
 // app.css), so it replays whenever the component mounts (e.g. switching portals).
 export function BrandLockup({ className = '' }) {
+  if (BRAND.whiteLabel) {
+    return (
+      <div className={`brand-lockup brand-lockup-img ${className}`.trim()}>
+        <img className="brand-img" src={brandLogo(getTheme())} alt={BRAND.company} />
+      </div>
+    );
+  }
   return (
     <div className={`brand-lockup ${className}`.trim()}>
       <Mark className="mark bl-mark" />

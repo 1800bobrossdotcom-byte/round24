@@ -1,12 +1,15 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
+import brandPlugin from './vite.brand.js'
 
 // manualChunks keeps stable third-party code in its own content-hashed chunks so
 // a one-line app edit doesn't invalidate the cached vendor/react bundle for
 // returning users, and isolates the heavy libs (recharts/xlsx/qrcode) that the
 // lazy views pull, so they cache and load independently of the app shell.
-export default defineConfig({
-  plugins: [react()],
+// VITE_BRAND=evolution24 builds the Evolution24 Field white-label (one Vercel
+// project per brand; see docs/WHITELABEL.md). Unset = Round24.
+export default defineConfig(({ mode }) => ({
+  plugins: [react(), brandPlugin(loadEnv(mode, process.cwd(), '').VITE_BRAND || process.env.VITE_BRAND || '')],
   build: {
     rollupOptions: {
       output: {
@@ -21,4 +24,4 @@ export default defineConfig({
       },
     },
   },
-})
+}))

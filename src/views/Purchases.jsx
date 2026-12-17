@@ -1,7 +1,12 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { fmtMoneyC } from '../lib/rollups.js';
-import { isConfigured, signedFileUrl, scanReceipt, checkStock } from '../lib/backend/supabase.js';
-import { IcClip, IcCheck, IcX, IcReceipt, IcSparkle, IcActivity, IcCreditCard, IcCamera } from '../components/ui.jsx';
+import { isConfigured, scanReceipt, checkStock, checkPurchaseDuplicates } from '../lib/backend/supabase.js';
+import { openReceipt } from '../lib/receiptFile.js';
+import { IcCheck, IcX, IcReceipt, IcSparkle, IcActivity, IcCreditCard, IcCamera, IcImport } from '../components/ui.jsx';
+import { PAYMENT_METHODS, paymentLabel, duplicateKey, duplicateIdSet } from '../lib/expenses.js';
+import { fileSha256 } from '../lib/fileHash.js';
+import { localISO } from '../lib/dates.js';
+import { BRAND } from '../brand/index.js';
 
 // read a File into a base64 data: URL for the OCR call
 function fileToDataUrl(f) {
@@ -24,7 +29,7 @@ const inputStyle = {
 
 export default function Purchases({ store }) {
   const { purchases, addPurchase, setPurchaseStatus, properties, workOrders, role, purBackend,
-    cards, addCard, removeCard, matchCard, vendors = [], vendorProducts = [] } = store;
+    cards, addCard, removeCard, matchCard, vendors = [], vendorProducts = [], glAccounts = [], orgId, myName } = store;
   const vName = (id) => vendors.find((v) => v.id === id)?.name || '';
   const isStaff = role === 'admin' || role === 'manager';
   const [showCards, setShowCards] = useState(false);
@@ -40,6 +45,36 @@ export default function Purchases({ store }) {
   const [stock, setStock] = useState(null);        // [{name, availability, source, eta, note}]
   const [stockBusy, setStockBusy] = useState(false);
   const [stockErr, setStockErr] = useState(null);
+  const [dupes, setDupes] = useState([]);          // receipts this one looks like
+  const [hashing, setHashing] = useState(false);
+
+  const activeGl = useMemo(() => glAccounts.filter((g) => g.active !== false), [glAccounts]);
+  const glById = useMemo(() => new Map(glAccounts.map((g) => [g.id, g])), [glAccounts]);
+  const dupIds = useMemo(() => (isStaff ? duplicateIdSet(purchases) : new Set()), [purchases, isStaff]);
+
+  // duplicate check as the form fills: the same file is certain, the same
+  // vendor + amount + date is likely. Connected, the database answers (so a
+  // tech is warned about a receipt someone else already sent, without seeing
+  // other people's receipts); in demo mode the list on this device does.
+  const dKey = draft ? `${draft.fileHash || ''}|${duplicateKey({ vendor: draft.vendor, amount: draft.amount, date: draft.date }) || ''}` : '';
+  useEffect(() => {
+    const empty = !draft || dKey === '|';
+    let alive = true;
+    const t = setTimeout(async () => {
+      let found;
+      if (empty) found = [];
+      else if (isConfigured() && orgId && purBackend === 'db') {
+        found = await checkPurchaseDuplicates(orgId, { hash: draft.fileHash, vendor: draft.vendor, amount: draft.amount, date: draft.date }).catch(() => []);
+      } else {
+        const k = duplicateKey({ vendor: draft.vendor, amount: draft.amount, date: draft.date });
+        found = purchases.filter((p) => p.status !== 'rejected' && ((draft.fileHash && p.fileHash === draft.fileHash) || (k && duplicateKey(p) === k)))
+          .map((p) => ({ id: p.id, reason: draft.fileHash && p.fileHash === draft.fileHash ? 'same_file' : 'same_details', vendor: p.vendor, amount: p.amount, date: p.date, submittedBy: p.submittedBy }));
+      }
+      if (alive) setDupes(found);
+    }, empty ? 0 : 350);
+    return () => { alive = false; clearTimeout(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dKey, orgId, purBackend]);
 
   const openWos = useMemo(() => workOrders.filter((w) => w.status === 'open' || w.status === 'in_progress'), [workOrders]);
   const pending = purchases.filter((p) => p.status === 'pending');
@@ -48,16 +83,23 @@ export default function Purchases({ store }) {
 
   const save = async () => {
     setBusy(true);
-    try { await addPurchase({ ...draft, amount: parseFloat(draft.amount), lineItems: items.length ? items : undefined }, file); reset(); }
+    try {
+      await addPurchase({
+        ...draft, amount: parseFloat(draft.amount), lineItems: items.length ? items : undefined,
+        glAccountId: draft.glAccountId || null, paymentMethod: draft.paymentMethod || null,
+        cardLast4: draft.cardLast4 || null, submittedBy: draft.submittedBy || myName || null,
+      }, file);
+      reset();
+    }
     finally { setBusy(false); }
   };
 
-  const reset = () => { setDraft(null); setFile(null); setScanMsg(null); setFlags([]); setItems([]); setStock(null); setStockErr(null); setMatched(null); setScannedCard(null); };
+  const reset = () => { setDraft(null); setFile(null); setScanMsg(null); setFlags([]); setItems([]); setStock(null); setStockErr(null); setMatched(null); setScannedCard(null); setDupes([]); };
 
   // one-tap: remember this new card for the chosen building so it auto-files next time
   const saveScannedCard = async () => {
     if (!scannedCard || !draft?.propLabel) return;
-    await addCard({ last4: scannedCard.last4, brand: scannedCard.brand, propLabel: draft.propLabel });
+    await addCard({ last4: scannedCard.last4, brand: scannedCard.brand, propLabel: draft.propLabel, kind: draft.paymentMethod === 'credit' ? 'credit' : 'debit' });
     setMatched({ propLabel: draft.propLabel, last4: scannedCard.last4 });
     setScannedCard(null);
   };
@@ -73,6 +115,10 @@ export default function Purchases({ store }) {
   const onPickReceipt = async (f) => {
     setFile(f || null);
     setScanMsg(null); setFlags([]); setMatched(null); setScannedCard(null);
+    if (f) {
+      setHashing(true);
+      fileSha256(f).then((h) => setDraft((d) => (d ? { ...d, fileHash: h } : d))).finally(() => setHashing(false));
+    } else setDraft((d) => (d ? { ...d, fileHash: null } : d));
     if (!f || !isConfigured()) return;
     setScanning(true);
     try {
@@ -82,6 +128,8 @@ export default function Purchases({ store }) {
       const card = r.cardLast4 ? matchCard(r.cardLast4) : null;
       if (card) setMatched({ propLabel: card.propLabel, last4: r.cardLast4 });
       else if (r.cardLast4) setScannedCard({ last4: r.cardLast4, brand: r.cardBrand || '' });
+      // how it was paid: a registered card knows its kind; else what the receipt says
+      const method = card?.kind || (r.paymentMethod && PAYMENT_METHODS.some((m) => m.id === r.paymentMethod) ? r.paymentMethod : null);
       setDraft((d) => ({
         ...d,
         vendor: r.vendor || d.vendor,
@@ -90,6 +138,9 @@ export default function Purchases({ store }) {
         category: r.category || d.category,
         date: r.date || d.date,
         propLabel: card ? card.propLabel : (d.propLabel || null),
+        paymentMethod: d.paymentMethod || method || '',
+        cardLast4: r.cardLast4 || d.cardLast4 || '',
+        glAccountId: d.glAccountId || '',
       }));
       setFlags(r.priceFlags || []);
       setItems(r.lineItems || []);
@@ -109,7 +160,7 @@ export default function Purchases({ store }) {
   return (
     <div>
       <div className="view-head">
-        <h1>Purchases</h1>
+        <h1>{BRAND.whiteLabel ? 'Receipts' : 'Purchases'}</h1>
         <p>{isStaff ? 'Material spend, receipt-backed — approve to add it to job cost' : 'Bought materials? Snap the receipt, get reimbursed'}</p>
       </div>
 
@@ -135,8 +186,8 @@ export default function Purchases({ store }) {
       )}
 
       {!draft && (
-        <button className="btn grad" style={{ marginBottom: 'var(--gap)' }} onClick={() => setDraft({ vendor: '', amount: '', note: '', category: '', date: '' })}>
-          + New purchase
+        <button className="btn grad" style={{ marginBottom: 'var(--gap)' }} onClick={() => setDraft({ vendor: '', amount: '', note: '', category: '', date: localISO(new Date()), paymentMethod: '', glAccountId: '', cardLast4: '', fileHash: null })}>
+          + New receipt
         </button>
       )}
 
@@ -185,7 +236,36 @@ export default function Purchases({ store }) {
                 {openWos.map((w) => <option key={w.id} value={w.id}>{w.task}</option>)}
               </select>
             </div>
+            <div>
+              <div className="field-label">Date on the receipt</div>
+              <input style={inputStyle} type="date" value={draft.date || ''} max={localISO(new Date())} onChange={(e) => setDraft({ ...draft, date: e.target.value })} />
+            </div>
+            <div>
+              <div className="field-label">Expense category (GL account)</div>
+              <select style={inputStyle} value={draft.glAccountId || ''} onChange={(e) => setDraft({ ...draft, glAccountId: e.target.value })}>
+                <option value="">{activeGl.length ? '— pick a category —' : '— office sets this —'}</option>
+                {activeGl.map((g) => <option key={g.id} value={g.id}>{[g.number, g.name].filter(Boolean).join(' · ')}</option>)}
+              </select>
+            </div>
           </div>
+          <div style={{ height: 12 }} />
+          <div className="field-label">Paid with</div>
+          <div className="pick" role="radiogroup" aria-label="Payment method">
+            {PAYMENT_METHODS.map((m) => (
+              <button key={m.id} type="button" role="radio" aria-checked={draft.paymentMethod === m.id}
+                className={draft.paymentMethod === m.id ? 'on' : ''}
+                onClick={() => setDraft({ ...draft, paymentMethod: draft.paymentMethod === m.id ? '' : m.id })}>
+                {m.label}
+              </button>
+            ))}
+          </div>
+          {(draft.paymentMethod === 'debit' || draft.paymentMethod === 'credit') && (
+            <div style={{ marginTop: 8, maxWidth: 200 }}>
+              <div className="field-label">Card last 4 {matched && <span style={{ color: 'var(--money)', fontWeight: 400 }}>· from the receipt</span>}</div>
+              <input style={inputStyle} inputMode="numeric" value={draft.cardLast4 || ''} placeholder="1234"
+                onChange={(e) => setDraft({ ...draft, cardLast4: e.target.value.replace(/\D/g, '').slice(0, 4) })} />
+            </div>
+          )}
           <div style={{ height: 12 }} />
           <div className="field-label">Note</div>
           <input style={inputStyle} value={draft.note} onChange={(e) => setDraft({ ...draft, note: e.target.value })} placeholder="what it was for" />
@@ -204,6 +284,24 @@ export default function Purchases({ store }) {
           {scanning && <p className="note" style={{ marginTop: 6 }}>◐ Reading receipt with AI…</p>}
           {scanMsg && <p className="note" style={{ marginTop: 6, color: scanMsg.kind === 'err' ? 'var(--danger)' : 'var(--money)' }}>{scanMsg.text}</p>}
           {!isConfigured() && <p className="note" style={{ marginTop: 6 }}>Photo uploads and AI receipt reading activate once connected to the cloud.</p>}
+          {hashing && <p className="note" style={{ marginTop: 6 }}>◐ Checking for duplicates…</p>}
+
+          {dupes.length > 0 && (
+            <div className="card dup-warn" role="alert">
+              <div style={{ fontWeight: 700, fontSize: 13 }}>
+                {dupes.some((d) => d.reason === 'same_file') ? 'This receipt was already sent in' : 'This looks like a receipt already sent in'}
+              </div>
+              {dupes.slice(0, 3).map((d) => (
+                <div className="note" key={d.id} style={{ margin: '4px 0 0' }}>
+                  {d.vendor || 'Purchase'} · <span className="mono">{fmtMoneyC(Number(d.amount) || 0)}</span>
+                  {d.date ? ` · ${new Date(`${d.date}T00:00:00`).toLocaleDateString()}` : ''}
+                  {d.submittedBy ? ` · by ${d.submittedBy}` : ''}
+                  {' · '}{d.reason === 'same_file' ? 'same photo or file' : 'same vendor, amount and date'}
+                </div>
+              ))}
+              <div className="note" style={{ margin: '6px 0 0' }}>Send it again only if it is a second, separate purchase.</div>
+            </div>
+          )}
 
           {scannedCard && isStaff && (
             <div className="card" style={{ marginTop: 10, borderColor: 'var(--accent)', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -263,8 +361,8 @@ export default function Purchases({ store }) {
 
           <div style={{ display: 'flex', gap: 10, marginTop: 16 }}>
             <button className="btn ghost" style={{ flex: 1 }} onClick={reset}>Cancel</button>
-            <button className="btn grad" style={{ flex: 2 }} onClick={save} disabled={busy || !(parseFloat(draft.amount) > 0)}>
-              {busy ? 'Saving…' : 'Submit purchase'}
+            <button className="btn grad" style={{ flex: 2 }} onClick={save} disabled={busy || hashing || !(parseFloat(draft.amount) > 0)}>
+              {busy ? 'Saving…' : dupes.length ? 'Submit anyway' : 'Submit receipt'}
             </button>
           </div>
         </div>
@@ -273,13 +371,13 @@ export default function Purchases({ store }) {
       <div className="card">
         <span className="field-label">{isStaff ? `Awaiting review (${pending.length})` : `Submitted (${pending.length})`}</span>
         {pending.length === 0 && <p className="note">Nothing pending.</p>}
-        {pending.map((p) => <PurRow key={p.id} p={p} isStaff={isStaff} setPurchaseStatus={setPurchaseStatus} />)}
+        {pending.map((p) => <PurRow key={p.id} p={p} isStaff={isStaff} setPurchaseStatus={setPurchaseStatus} gl={glById.get(p.glAccountId)} dup={dupIds.has(p.id)} />)}
       </div>
 
       {decided.length > 0 && (
         <div className="card" style={{ marginTop: 'var(--gap)' }}>
           <span className="field-label">History ({decided.length})</span>
-          {decided.map((p) => <PurRow key={p.id} p={p} isStaff={isStaff} setPurchaseStatus={setPurchaseStatus} decided />)}
+          {decided.map((p) => <PurRow key={p.id} p={p} isStaff={isStaff} setPurchaseStatus={setPurchaseStatus} gl={glById.get(p.glAccountId)} dup={dupIds.has(p.id)} decided />)}
         </div>
       )}
     </div>
@@ -291,8 +389,9 @@ function CardManager({ cards, properties, addCard, removeCard }) {
   const [last4, setLast4] = useState('');
   const [brand, setBrand] = useState('');
   const [propLabel, setPropLabel] = useState('');
+  const [kind, setKind] = useState('debit');
   const [busy, setBusy] = useState(false);
-  const add = async () => { setBusy(true); try { await addCard({ last4, brand, propLabel }); setLast4(''); setBrand(''); setPropLabel(''); } finally { setBusy(false); } };
+  const add = async () => { setBusy(true); try { await addCard({ last4, brand, propLabel, kind }); setLast4(''); setBrand(''); setPropLabel(''); } finally { setBusy(false); } };
   const ok = last4.replace(/\D/g, '').length === 4 && propLabel;
   return (
     <div className="card" style={{ marginTop: 8 }}>
@@ -301,18 +400,22 @@ function CardManager({ cards, properties, addCard, removeCard }) {
       {cards.map((c) => (
         <div className="row" key={c.id}>
           <div className="lead">
-            <div className="t"><IcCreditCard width={13} height={13} style={{ verticalAlign: -2 }} /> {c.brand || 'Card'} ••{c.last4}</div>
+            <div className="t"><IcCreditCard width={13} height={13} style={{ verticalAlign: -2 }} /> {c.brand || 'Card'} ••{c.last4}{c.kind ? <span className="chip sm" style={{ marginLeft: 6 }}>{c.kind}</span> : null}</div>
             <div className="s">{c.propLabel}</div>
           </div>
           <button className="btn ghost sm icon-btn" style={{ color: 'var(--text-faint)' }} onClick={() => removeCard(c.id)} aria-label="Remove"><IcX width={14} height={14} /></button>
         </div>
       ))}
-      <div className="grid g3" style={{ marginTop: 10, gap: 8 }}>
+      <div className="grid g4" style={{ marginTop: 10, gap: 8 }}>
         <input style={{ ...inputStyle, padding: 9 }} value={last4} onChange={(e) => setLast4(e.target.value.replace(/\D/g, '').slice(0, 4))} placeholder="Last 4" inputMode="numeric" />
         <input style={{ ...inputStyle, padding: 9 }} value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="Visa (optional)" />
         <select style={{ ...inputStyle, padding: 9 }} value={propLabel} onChange={(e) => setPropLabel(e.target.value)}>
           <option value="">— building —</option>
           {properties.map((p) => <option key={p.id} value={p.name}>{p.name}</option>)}
+        </select>
+        <select style={{ ...inputStyle, padding: 9 }} value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Card type">
+          <option value="debit">Debit card</option>
+          <option value="credit">Credit card</option>
         </select>
       </div>
       <button className="btn ghost sm" style={{ marginTop: 8 }} onClick={add} disabled={busy || !ok}>+ Add card</button>
@@ -320,16 +423,11 @@ function CardManager({ cards, properties, addCard, removeCard }) {
   );
 }
 
-function PurRow({ p, isStaff, setPurchaseStatus, decided }) {
+function PurRow({ p, isStaff, setPurchaseStatus, decided, gl, dup }) {
   const [receiptUrl, setReceiptUrl] = useState(null);
   const [open, setOpen] = useState(false);
   const items = p.lineItems || [];
-  const viewReceipt = async () => {
-    // bundled sample receipts are plain URLs; uploaded ones are storage paths
-    if (/^(\/|https?:)/.test(p.receiptPath)) { window.open(p.receiptPath, '_blank'); return; }
-    try { const url = await signedFileUrl('receipts', p.receiptPath); window.open(url, '_blank'); }
-    catch { setReceiptUrl('err'); }
-  };
+  const viewReceipt = (download) => openReceipt(p, { download }).catch(() => setReceiptUrl('err'));
   return (
     <div className="pur-item">
       <div className="row">
@@ -337,10 +435,20 @@ function PurRow({ p, isStaff, setPurchaseStatus, decided }) {
           <div className="t">{p.vendor || 'Purchase'} — <span className="mono money">{fmtMoneyC(p.amount || 0)}</span></div>
           <div className="s">
             {[p.propLabel, p.note, p.submittedBy && `by ${p.submittedBy}`, new Date(p.date ? `${p.date}T00:00:00` : p.createdAt).toLocaleDateString()].filter(Boolean).join(' · ')}
-            {p.receiptPath && <> · <a onClick={viewReceipt} style={{ color: 'var(--info)', cursor: 'pointer' }}>receipt</a></>}
+            {p.receiptPath && <> · <a onClick={() => viewReceipt(false)} style={{ color: 'var(--info)', cursor: 'pointer' }}>receipt</a>
+              {' '}<a onClick={() => viewReceipt(true)} style={{ color: 'var(--info)', cursor: 'pointer' }} aria-label="Download receipt" title="Download"><IcImport width={12} height={12} style={{ verticalAlign: -2 }} /></a></>}
             {items.length > 0 && <> · <a onClick={() => setOpen((o) => !o)} style={{ color: 'var(--accent)', cursor: 'pointer' }}>{open ? 'hide items' : `${items.length} items`}</a></>}
             {receiptUrl === 'err' && ' (unavailable)'}
           </div>
+          {(gl || p.paymentMethod || p.bankTxnId || dup || (!p.receiptPath && isStaff)) && (
+            <div className="pur-tags">
+              {gl && <span className="chip sm">{gl.number || gl.name}</span>}
+              {p.paymentMethod && <span className="chip sm">{paymentLabel(p.paymentMethod)}{p.cardLast4 ? ` ••${p.cardLast4}` : ''}</span>}
+              {p.bankTxnId && <span className="chip sm" style={{ color: 'var(--money)' }}><IcCheck width={10} height={10} /> in register</span>}
+              {dup && <span className="chip sm" style={{ color: 'var(--warn)' }}>possible duplicate</span>}
+              {!p.receiptPath && isStaff && <span className="chip sm" style={{ color: 'var(--text-faint)' }}>no image</span>}
+            </div>
+          )}
         </div>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           <span className="chip" style={{ color: STATUS_COLORS[p.status] }}>{p.status}</span>
