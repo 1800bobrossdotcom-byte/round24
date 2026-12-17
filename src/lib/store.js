@@ -9,10 +9,13 @@ import { DEMO_COIS } from '../data/coiDemo.js';
 import { DEMO_HANDBOOKS } from '../data/handbookDemo.js';
 import { DEMO_AMENITIES, DEMO_BOOKINGS } from '../data/amenityDemo.js';
 import { DEMO_INSPECTIONS } from '../data/inspectionDemo.js';
+import { DEMO_CODING } from '../data/expenseDemo.js';
+import { useExpenses } from './expenseStore.js';
+import { useTimecards } from './timecardStore.js';
 import {
   isConfigured, listWorkOrders, insertWorkOrder, updateWorkOrderStatus,
   updateWorkOrderPriority, updateWorkOrderAssignee, updateWorkOrderBilling, subscribeWorkOrders,
-  listPurchases, insertPurchase, setPurchaseStatus as dbSetPurchaseStatus, uploadReceipt,
+  listPurchases, insertPurchase, setPurchaseStatus as dbSetPurchaseStatus, uploadReceipt, updatePurchase, matchPurchase,
   listDocuments, uploadDocument,
   listMessages, insertMessage, deleteMessage as deleteMessageDb, subscribeMessages, uploadVoiceNote, summarizeThread,
   uploadAttachment, updateWorkOrderPhotos, updateWorkOrderFiles,
@@ -104,7 +107,7 @@ function saveLS(key, value) {
 // a demo user who deletes everything keeps an empty list.
 const demoStamp = (daysAgo, hour = 9) => { const d = new Date(); d.setDate(d.getDate() - daysAgo); d.setHours(hour, 0, 0, 0); return d.toISOString(); };
 const seedDemoWorkOrders = () => DEMO_WORK_ORDERS.map((wo, i) => ({ ...wo, id: `wo_demo_${i + 1}`, status: wo.status || 'open', createdAt: demoStamp(i, 8 + i) }));
-const seedDemoPurchases = () => DEMO_PURCHASES.map((p, i) => ({ ...p, id: `pur_demo_${i + 1}`, status: i < 2 ? 'approved' : 'pending', date: isoAhead(-i), createdAt: demoStamp(i, 14) }));
+const seedDemoPurchases = () => DEMO_PURCHASES.map((p, i) => ({ ...p, ...(DEMO_CODING[p.vendor] || {}), id: `pur_demo_${i + 1}`, status: i < 2 ? 'approved' : 'pending', date: isoAhead(-i), createdAt: demoStamp(i, 14) }));
 // the activity a demo office would have woken up to (newest first)
 const seedDemoNotifications = () => {
   const at = (daysAgo, hour, min = 0) => { const d = new Date(); d.setDate(d.getDate() - daysAgo); d.setHours(hour, min, 0, 0); return d.getTime(); };
@@ -1059,6 +1062,40 @@ export function useStore() {
     return { ok: true };
   }, [purBackend, orgId, myName]);
 
+  // staff recode a receipt (property, GL account, payment method, vendor, amount, date)
+  const updatePurchaseFields = useCallback(async (id, patch) => {
+    const prev = purchasesRef.current.find((x) => x.id === id);
+    setPurchases((l) => l.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+    if (isConfigured() && purBackend === 'db' && !String(id).startsWith('pur_')) {
+      try { await updatePurchase(id, patch); }
+      catch (e) { if (prev) setPurchases((l) => l.map((x) => (x.id === id ? prev : x))); return { ok: false, error: e.message }; }
+    }
+    return { ok: true };
+  }, [purBackend]);
+
+  // pin a receipt to its bank-register line (txnId null = unpin). A line holds
+  // one receipt at a time here; a split purchase stays two receipts, two lines.
+  const matchReceipt = useCallback(async (id, txnId) => {
+    const prev = purchasesRef.current.find((x) => x.id === id);
+    const patch = { bankTxnId: txnId || null, matchedAt: txnId ? new Date().toISOString() : null };
+    setPurchases((l) => l.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+    if (isConfigured() && purBackend === 'db' && !String(id).startsWith('pur_')) {
+      try { await matchPurchase(id, txnId); }
+      catch (e) { if (prev) setPurchases((l) => l.map((x) => (x.id === id ? prev : x))); return { ok: false, error: e.message }; }
+    }
+    if (isConfigured() && orgId && prev) {
+      logAudit(orgId, txnId ? 'match_receipt' : 'unmatch_receipt', `${prev.vendor || 'Purchase'} $${prev.amount}`, myName);
+    }
+    return { ok: true };
+  }, [purBackend, orgId, myName]);
+
+  // ---- chart of accounts + bank register (receipts reconciliation) ----
+  const expenses = useExpenses({ orgId, isStaff: isStaffMember, demoMode });
+
+  // ---- Google Sheets timecards: every saved change to a day re-sends that day ----
+  const timecards = useTimecards({ orgId, demoMode });
+  const { queueTimecard } = timecards;
+
   // ---- cloud timers: sync stopped sessions; queue offline, flush later ----
   const [operatorId, setOperatorId] = useState(null);
   useEffect(() => {
@@ -1085,14 +1122,14 @@ export function useStore() {
       const remaining = [];
       for (const t of mine) {
         const { _org, ...entry } = t; // eslint-disable-line no-unused-vars
-        try { await insertTimer(orgId, opId, entry); }
+        try { await insertTimer(orgId, opId, entry); queueTimecard(opId, entry.date); }
         catch { remaining.push(t); }
       }
       // entries enqueued while this flush was draining sit past the snapshot — keep them
       const appendedDuring = loadLS(TQ_KEY, []).slice(queue.length);
       localStorage.setItem(TQ_KEY, JSON.stringify([...remaining, ...others, ...appendedDuring]));
     } finally { flushingRef.current = false; }
-  }, [orgId]);
+  }, [orgId, queueTimecard]);
 
   useEffect(() => { if (operatorId) flushTimerQueue(operatorId); }, [operatorId, flushTimerQueue]);
 
@@ -1105,14 +1142,14 @@ export function useStore() {
       // would never flush, so don't pretend it will sync
       return { status: 'local', id: null };
     }
-    try { const id = await insertTimer(orgId, operatorId, t); flushTimerQueue(operatorId); return { status: 'synced', id }; }
+    try { const id = await insertTimer(orgId, operatorId, t); flushTimerQueue(operatorId); queueTimecard(operatorId, t.date); return { status: 'synced', id }; }
     catch {
       // tag with the capture org so a shared device that later switches accounts
       // never flushes these punches into a different tenant (audit High #3)
       localStorage.setItem(TQ_KEY, JSON.stringify([...loadLS(TQ_KEY, []), { ...t, _org: orgId }]));
       return { status: 'queued', id: null };
     }
-  }, [orgId, operatorId, flushTimerQueue]);
+  }, [orgId, operatorId, flushTimerQueue, queueTimecard]);
 
   // edit a logged timer. If it made it to the cloud (has a dbId) update that
   // row; if it never synced (queued/local), submit it fresh so the corrected
@@ -1120,7 +1157,13 @@ export function useStore() {
   const updateTimerEntry = useCallback(async (entry, patch) => {
     if (!isConfigured() || !orgId || !operatorId) return { status: 'local', id: null };
     if (entry.dbId) {
-      try { await updateTimer(entry.dbId, patch); return { status: 'synced', id: entry.dbId }; }
+      try {
+        await updateTimer(entry.dbId, patch);
+        const op = entry.operatorId || operatorId;
+        queueTimecard(op, entry.date);
+        if (patch.date && patch.date !== entry.date) queueTimecard(op, patch.date);
+        return { status: 'synced', id: entry.dbId };
+      }
       catch { return { status: entry.sync || 'queued', id: entry.dbId }; }
     }
     // never synced — it may be sitting in the offline queue. Retract the STALE
@@ -1136,14 +1179,14 @@ export function useStore() {
       date: patch.date, category: patch.category, durationHrs: patch.durationHrs,
       note: patch.note || null, issue: patch.note || null,
     });
-  }, [orgId, operatorId, addTimerEntry]);
+  }, [orgId, operatorId, addTimerEntry, queueTimecard]);
 
   // delete a logged timer. If it synced (has a dbId) remove the cloud row. If it
   // never synced it may still be sitting in the offline queue awaiting upload —
   // drop the matching queued payload so a reconnect can't resurrect it. Returns { ok }.
   const deleteTimerEntry = useCallback(async (entry) => {
     if (entry?.dbId && isConfigured()) {
-      try { await deleteTimer(entry.dbId); return { ok: true }; }
+      try { await deleteTimer(entry.dbId); queueTimecard(entry.operatorId || operatorId, entry.date); return { ok: true }; }
       catch { return { ok: false }; }   // cloud delete failed — caller keeps the row
     }
     if (!entry?.dbId) {
@@ -1154,7 +1197,7 @@ export function useStore() {
       } catch { /* queue unavailable — nothing to resurrect anyway */ }
     }
     return { ok: true };
-  }, []);
+  }, [operatorId, queueTimecard]);
 
   // ---- timesheet: editable history of logged time (crew self / office review) ----
   // The timers spine, but as rows people can correct — a timer ran long, wrong
@@ -1232,6 +1275,7 @@ export function useStore() {
         });
         setTsTable((l) => l.map((x) => (x.id === local.id ? { ...x, dbId: id } : x)));
         audit('add_timesheet', `${local.propLabel} · ${local.durationHrs}h`);
+        queueTimecard(operatorId, local.date);
         synced = true;
       } catch { /* keep local */ }
     }
@@ -1239,7 +1283,7 @@ export function useStore() {
     // rejects the row, so it only lives this session and vanishes on the next
     // reload. Flag it so the caller can tell the user instead of losing it silently.
     return { ...local, synced, needsOperator: connected && !operatorId };
-  }, [demoMode, orgId, operatorId]); // audit resolved via closure (defined below)
+  }, [demoMode, orgId, operatorId, queueTimecard]); // audit resolved via closure (defined below)
 
   const updateTimesheet = useCallback(async (id, patch) => {
     setTsTable((l) => l.map((x) => (x.id === id ? { ...x, ...patch } : x)));
@@ -1251,9 +1295,12 @@ export function useStore() {
           category: patch.category, durationHrs: patch.durationHrs, note: patch.note, date: patch.date,
         });
         audit('edit_timesheet', `${patch.propLabel ?? row.propLabel} · ${patch.durationHrs ?? row.durationHrs}h`);
+        const op = row.operatorId || row.techId;
+        queueTimecard(op, row.date);
+        if (patch.date && patch.date !== row.date) queueTimecard(op, patch.date);
       } catch { /* keep local */ }
     }
-  }, [demoMode]); // audit resolved via closure (defined below)
+  }, [demoMode, queueTimecard]); // audit resolved via closure (defined below)
 
   const deleteTimesheet = useCallback(async (id) => {
     const row = tsTableRef.current.find((x) => x.id === id);
@@ -1261,11 +1308,11 @@ export function useStore() {
     if (!demoMode && isConfigured() && row?.dbId) {
       // the cloud row is the source of truth: if the delete fails, restore the row
       // rather than let a refresh silently resurrect it as if never deleted.
-      try { await deleteTimer(row.dbId); audit('delete_timesheet', row.propLabel || id); }
+      try { await deleteTimer(row.dbId); audit('delete_timesheet', row.propLabel || id); queueTimecard(row.operatorId || row.techId, row.date); }
       catch { setTsTable((l) => (l.some((x) => x.id === id) ? l : [row, ...l])); return { ok: false }; }
     }
     return { ok: true };
-  }, [demoMode]); // audit resolved via closure (defined below)
+  }, [demoMode, queueTimecard]); // audit resolved via closure (defined below)
 
   // ---- documents: DB+storage only (no meaningful local fallback for files) ----
   const [documents, setDocuments] = useState([]);
@@ -1968,7 +2015,10 @@ export function useStore() {
     liveTimers, syncLivePresence, fieldSync, fieldStates,
     availability, setMyAvailability, audit,
     // purchases
-    purchases, addPurchase, setPurchaseStatus, purBackend,
+    purchases, addPurchase, setPurchaseStatus, purBackend, updatePurchaseFields, matchReceipt,
+    // chart of accounts + bank register
+    ...expenses,
+    ...timecards,
     // per-property cards
     cards, addCard, removeCard, matchCard,
     // documents

@@ -560,6 +560,9 @@ export default function Timesheet({ store }) {
         {canAdd && <button className="btn grad sm" onClick={() => startNew()} disabled={editId === '__new__'}>+ Add entry</button>}
       </div>
 
+      <TimecardStatus store={store} operatorId={viewingOp ? opFilter : store.operatorId}
+        dates={view === 'week' ? weekDays : [...new Set(rows.map((r) => r.date))]} />
+
       {/* allocation by property — updates as the timer ticks */}
       {alloc.length > 0 && (
         <div className="card" style={{ marginBottom: 'var(--gap)' }}>
@@ -767,6 +770,41 @@ export default function Timesheet({ store }) {
       )}
       </>
       )}
+    </div>
+  );
+}
+
+// Google pay log: where this sheet's days stand on the person's timecard
+// (Integrations → Google timecards). Shown only for someone with a linked pay log.
+function TimecardStatus({ store, operatorId, dates }) {
+  const { timecardLinks = [], timecardDays = {}, retryTimecards, timecardBusy } = store;
+  const [err, setErr] = useState(null);
+  const link = operatorId && timecardLinks.find((l) => l.operatorId === operatorId);
+  if (!link) return null;
+  const today = todayISO();
+  const days = dates.filter((d) => d && d <= today);
+  const state = days.map((d) => ({ date: d, s: timecardDays[`${operatorId}|${d}`] }));
+  const synced = state.filter((x) => x.s?.status === 'synced');
+  const errors = state.filter((x) => x.s?.status === 'error');
+  const send = async (list) => {
+    setErr(null);
+    try { await retryTimecards(list.map((date) => ({ operatorId, date }))); }
+    catch (e) { setErr(e.message || 'Could not send'); }
+  };
+  return (
+    <div className="card" style={{ marginBottom: 'var(--gap)', borderColor: errors.length ? 'var(--warn)' : undefined }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <IcTable width={14} height={14} style={{ color: errors.length ? 'var(--warn)' : 'var(--money)' }} />
+        <span style={{ flex: 1, minWidth: 180, fontSize: 13 }}>
+          <b>Pay log</b> <span className="ts-dim">· {link.fileName || 'Google Sheet'}</span>
+          <span className="ts-dim"> · {synced.length} day{synced.length === 1 ? '' : 's'} on the timecard{errors.length ? ` · ${errors.length} need${errors.length === 1 ? 's' : ''} attention` : ''}</span>
+        </span>
+        <button className="btn ghost sm" disabled={timecardBusy || !days.length} onClick={() => send(days)}>{timecardBusy ? 'Sending…' : errors.length ? 'Retry' : 'Send again'}</button>
+      </div>
+      {errors.map((x) => (
+        <div className="note" key={x.date} style={{ margin: '6px 0 0', color: 'var(--warn)' }}>{fmtDate(x.date)}: {x.s.message || 'not written'}</div>
+      ))}
+      {err && <div className="note" style={{ margin: '6px 0 0', color: 'var(--danger)' }}>{err}</div>}
     </div>
   );
 }

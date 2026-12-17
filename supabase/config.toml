@@ -37,7 +37,7 @@ verify_jwt = false
 # into Dashboard → Authentication → Email Templates. See docs/EMAIL-SETUP.md.
 [auth]
 site_url = "https://round24.app"
-additional_redirect_urls = ["https://round24.app/**", "https://www.round24.app/**", "https://round24.vercel.app/**", "https://caliper.solutions/**", "http://localhost:5173/**"]
+additional_redirect_urls = ["https://round24.app/**", "https://www.round24.app/**", "https://round24.vercel.app/**", "https://caliper.solutions/**", "https://field.evolution24.net/**", "http://localhost:5173/**"]
 
 # Auth mail from our own domain via Resend (lifts the shared-sender rate limit).
 # The password is read from the RESEND_API_KEY environment variable at push

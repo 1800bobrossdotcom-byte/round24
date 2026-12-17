@@ -1054,6 +1054,11 @@ const purFromDb = (r) => ({
   // the receipt's actual purchase date (what the P&L should bucket by); falls
   // back to the entry timestamp for legacy rows or an unscanned date.
   date: r.purchase_date || (r.created_at ? String(r.created_at).slice(0, 10) : null),
+  // coding + reconciliation (0058): GL account, how it was paid, and the bank
+  // register line it is pinned to
+  glAccountId: r.gl_account_id || null, paymentMethod: r.payment_method || null,
+  cardLast4: r.card_last4 || null, fileHash: r.file_hash || null,
+  bankTxnId: r.bank_txn_id || null, matchedAt: r.matched_at || null,
 });
 
 export async function listPurchases(orgId) {
@@ -1074,12 +1079,60 @@ export async function insertPurchase(orgId, p) {
   // carry the scanned purchase date; tolerate a DB that hasn't run 0038 yet so
   // receipts still save (they just fall back to created_at for month bucketing).
   const withDate = { ...base, purchase_date: p.date || null };
-  let { data, error } = await supabase.from('purchases').insert(withDate).select().single();
+  // …and the coding fields from 0058, dropped again on a DB without them
+  const coded = {
+    ...withDate, gl_account_id: p.glAccountId || null, payment_method: p.paymentMethod || null,
+    card_last4: p.cardLast4 || null, file_hash: p.fileHash || null,
+  };
+  let { data, error } = await supabase.from('purchases').insert(coded).select().single();
+  if (error && /gl_account_id|payment_method|card_last4|file_hash|column/i.test(error.message || '')) {
+    ({ data, error } = await supabase.from('purchases').insert(withDate).select().single());
+  }
   if (error && /purchase_date|column/i.test(error.message || '')) {
     ({ data, error } = await supabase.from('purchases').insert(base).select().single());
   }
   if (error) throw error;
   return purFromDb(data);
+}
+
+// staff recode a receipt: property, GL account, payment method, vendor, amount, date, note
+export async function updatePurchase(id, patch) {
+  const map = {
+    propLabel: 'property_label', glAccountId: 'gl_account_id', paymentMethod: 'payment_method',
+    vendor: 'vendor', amount: 'amount', date: 'purchase_date', note: 'note', cardLast4: 'card_last4',
+  };
+  const upd = {};
+  for (const [k, col] of Object.entries(map)) if (patch[k] !== undefined) upd[col] = patch[k] === '' ? null : patch[k];
+  if (!Object.keys(upd).length) return;
+  const { error } = await supabase.from('purchases').update(upd).eq('id', id);
+  if (error) throw error;
+}
+
+// pin a receipt to its bank-register line (txnId null = unpin)
+export async function matchPurchase(id, txnId) {
+  const { data: { user } } = await supabase.auth.getUser();
+  const { error } = await supabase.from('purchases').update({
+    bank_txn_id: txnId || null, matched_at: txnId ? new Date().toISOString() : null,
+    matched_by: txnId ? user?.id || null : null,
+  }).eq('id', id);
+  if (error) throw error;
+}
+
+// "has this receipt already been sent in?" — across the whole workspace, even
+// for crew who can only read their own receipts (definer RPC, 0058)
+export async function checkPurchaseDuplicates(orgId, { hash, vendor, amount, date }) {
+  const { data, error } = await supabase.rpc('purchase_duplicates', {
+    p_org: orgId, p_hash: hash || null, p_vendor: vendor || null,
+    p_amount: Number(amount) > 0 ? Number(amount) : null, p_date: date || null,
+  });
+  if (error) {
+    if (/purchase_duplicates|function/i.test(error.message || '')) return [];   // DB predates 0058
+    throw error;
+  }
+  return (data || []).map((d) => ({
+    id: d.id, reason: d.reason, vendor: d.vendor, amount: Number(d.amount),
+    date: d.purchase_date || (d.created_at ? String(d.created_at).slice(0, 10) : null), submittedBy: d.submitted_by,
+  }));
 }
 
 export async function setPurchaseStatus(id, status) {
@@ -1493,8 +1546,9 @@ export async function uploadDocument(orgId, file, { category = 'general', visibi
   return docFromDb(data);
 }
 
-export async function signedFileUrl(bucket, path) {
-  const { data, error } = await supabase.storage.from(bucket).createSignedUrl(path, 3600);
+// download: a file name → the link saves the file instead of opening it
+export async function signedFileUrl(bucket, path, { download = null } = {}) {
+  const { data, error } = await supabase.storage.from(bucket).createSignedUrl(path, 3600, download ? { download } : undefined);
   if (error) throw error;
   return data.signedUrl;
 }
@@ -1617,8 +1671,9 @@ export async function setPropertyLocation(orgId, name, { lat, lng, geofence = 15
 }
 
 // ---- Rent Manager sync ----
-export async function triggerRmSync({ mock = false } = {}) {
-  const { data, error } = await supabase.functions.invoke('rm-sync', { body: { mock } });
+// what: 'properties' (default) | 'gl' (chart of accounts) | 'bank' (bank register)
+export async function triggerRmSync({ mock = false, what = 'properties', since = null } = {}) {
+  const { data, error } = await supabase.functions.invoke('rm-sync', { body: { mock, what, since } });
   if (error) {
     // surface the function's own error body (e.g. "not configured")
     let detail = error.message;
@@ -1630,7 +1685,7 @@ export async function triggerRmSync({ mock = false } = {}) {
 
 // ---- AI receipt OCR + price-match (Claude vision, server-side) ----
 // image: a base64 string or data: URL. Returns
-// { vendor, total, date, category, lineItems[], priceFlags[] }.
+// { vendor, total, date, cardLast4, cardBrand, paymentMethod, category, lineItems[], priceFlags[] }.
 export async function scanReceipt(image, mimeType = 'image/jpeg') {
   const { data, error } = await supabase.functions.invoke('receipt-ocr', { body: { image, mimeType } });
   if (error) {
@@ -1703,7 +1758,7 @@ export function subscribeLiveTimers(orgId, cb) {
 }
 
 // ---- per-property credit cards (auto-file receipts by card) ----
-const cardFromDb = (r) => ({ id: r.id, last4: r.last4, brand: r.brand, propLabel: r.property_label, label: r.label });
+const cardFromDb = (r) => ({ id: r.id, last4: r.last4, brand: r.brand, propLabel: r.property_label, label: r.label, kind: r.kind || null });
 
 export async function listPropertyCards(orgId) {
   const { data, error } = await supabase.from('property_cards').select('*').eq('org_id', orgId).order('created_at');
@@ -1712,9 +1767,9 @@ export async function listPropertyCards(orgId) {
 }
 
 export async function insertPropertyCard(orgId, c) {
-  const { data, error } = await supabase.from('property_cards').insert({
-    org_id: orgId, last4: c.last4, brand: c.brand || null, property_label: c.propLabel, label: c.label || null,
-  }).select().single();
+  const row = { org_id: orgId, last4: c.last4, brand: c.brand || null, property_label: c.propLabel, label: c.label || null };
+  let { data, error } = await supabase.from('property_cards').insert({ ...row, kind: c.kind || null }).select().single();
+  if (error && /kind|column/i.test(error.message || '')) ({ data, error } = await supabase.from('property_cards').insert(row).select().single());
   if (error) throw error;
   return cardFromDb(data);
 }
@@ -1761,3 +1816,171 @@ export async function fetchDEK() {
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
 }
+
+// ============================================================
+// Receipts ↔ bank register (0058): chart of accounts + the register itself.
+// The register is staff-only (RLS); the chart is readable by every member so
+// crew can code a receipt when they send it in.
+// ============================================================
+const glFromDb = (r) => ({ id: r.id, number: r.number || '', name: r.name, type: r.type || '', active: r.active !== false, src: r.external_src });
+
+export async function listGlAccounts(orgId) {
+  const { data, error } = await supabase.from('gl_accounts').select('*').eq('org_id', orgId)
+    .order('number', { ascending: true, nullsFirst: false }).order('name');
+  if (error) {
+    if (/gl_accounts|relation|schema cache/i.test(error.message || '')) return null;   // DB predates 0058
+    throw error;
+  }
+  return data.map(glFromDb);
+}
+
+export async function insertGlAccount(orgId, g) {
+  const { data, error } = await supabase.from('gl_accounts').insert({
+    org_id: orgId, number: g.number || null, name: g.name, type: g.type || null,
+    external_src: 'native', external_id: `native_${(g.number || g.name).toLowerCase().replace(/\W+/g, '_')}_${Date.now().toString(36)}`,
+  }).select().single();
+  if (error) throw error;
+  return glFromDb(data);
+}
+
+export async function updateGlAccount(id, patch) {
+  const upd = {};
+  if (patch.number !== undefined) upd.number = patch.number || null;
+  if (patch.name !== undefined) upd.name = patch.name;
+  if (patch.active !== undefined) upd.active = !!patch.active;
+  const { error } = await supabase.from('gl_accounts').update(upd).eq('id', id);
+  if (error) throw error;
+}
+
+// a pasted / uploaded chart of accounts: upsert by number (or name)
+export async function importGlAccounts(orgId, rows) {
+  const payload = rows.filter((r) => r.name).map((r) => ({
+    org_id: orgId, number: r.number || null, name: r.name, type: r.type || null, active: r.active !== false,
+    external_src: 'import', external_id: String(r.number || r.name).trim().toLowerCase(),
+  }));
+  if (!payload.length) return 0;
+  const { error } = await supabase.from('gl_accounts').upsert(payload, { onConflict: 'org_id,external_src,external_id' });
+  if (error) throw error;
+  return payload.length;
+}
+
+const txnFromDb = (r) => ({
+  id: r.id, source: r.source, externalId: r.external_id, bankAccount: r.bank_account || '',
+  date: r.txn_date, amount: Number(r.amount), payee: r.payee || '', memo: r.memo || '',
+  reference: r.reference || '', txnType: r.txn_type || '', propLabel: r.property_label || '',
+  glAccountId: r.gl_account_id || null, receiptStatus: r.receipt_status || 'needed', note: r.note || '',
+  importedAt: r.imported_at,
+});
+
+export async function listBankTxns(orgId, { since = null, limit = 5000 } = {}) {
+  let q = supabase.from('bank_transactions').select('*').eq('org_id', orgId);
+  if (since) q = q.gte('txn_date', since);
+  const { data, error } = await q.order('txn_date', { ascending: false }).limit(limit);
+  if (error) {
+    if (/bank_transactions|relation|schema cache/i.test(error.message || '')) return null;   // DB predates 0058
+    throw error;
+  }
+  return data.map(txnFromDb);
+}
+
+// imported lines: a line already there (same fingerprint) is left exactly as
+// it is, so a re-import never resets a "not needed" or a note. Returns the
+// number newly added.
+export async function importBankTxns(orgId, txns, { source = 'import' } = {}) {
+  let added = 0;
+  for (let i = 0; i < txns.length; i += 500) {
+    const chunk = txns.slice(i, i + 500).map((t) => ({
+      org_id: orgId, source, external_id: t.externalId, bank_account: t.bankAccount || null,
+      txn_date: t.date, amount: t.amount, payee: t.payee || null, memo: t.memo || null,
+      reference: t.reference || null, txn_type: t.txnType || null, property_label: t.propLabel || null,
+    }));
+    const { data, error } = await supabase.from('bank_transactions')
+      .upsert(chunk, { onConflict: 'org_id,source,external_id', ignoreDuplicates: true }).select('id');
+    if (error) throw error;
+    added += (data || []).length;
+  }
+  return added;
+}
+
+export async function updateBankTxn(id, patch) {
+  const upd = {};
+  if (patch.receiptStatus !== undefined) upd.receipt_status = patch.receiptStatus;
+  if (patch.note !== undefined) upd.note = patch.note || null;
+  if (patch.propLabel !== undefined) upd.property_label = patch.propLabel || null;
+  if (patch.glAccountId !== undefined) upd.gl_account_id = patch.glAccountId || null;
+  const { error } = await supabase.from('bank_transactions').update(upd).eq('id', id);
+  if (error) throw error;
+}
+
+export async function deleteBankTxn(id) {
+  const { error } = await supabase.from('bank_transactions').delete().eq('id', id);
+  if (error) throw error;
+}
+
+// ============================================================
+// Google Sheets timecards (0059): timers → each person's pay log.
+// ============================================================
+async function invokeFn(name, body) {
+  const { data, error } = await supabase.functions.invoke(name, { body });
+  if (error) {
+    let detail = error.message;
+    try { detail = (await error.context.json()).error || detail; } catch { /* keep */ }
+    throw new Error(detail);
+  }
+  return data;
+}
+
+export async function getTimecardConfig(orgId) {
+  const { data, error } = await supabase.rpc('get_timecard_config', { p_org: orgId });
+  if (error) {
+    if (/get_timecard_config|function/i.test(error.message || '')) return null;
+    throw error;
+  }
+  const r = Array.isArray(data) ? data[0] : data;
+  return r ? { url: r.url, hasToken: !!r.has_token, enabled: !!r.enabled, updatedAt: r.updated_at } : null;
+}
+
+export async function setTimecardConfig(orgId, { url, token, enabled = true }) {
+  const { error } = await supabase.rpc('set_timecard_config', { p_org: orgId, p_url: url || '', p_token: token || '', p_enabled: enabled });
+  if (error) throw error;
+}
+
+export async function listTimecardLinks(orgId) {
+  const { data, error } = await supabase.from('timecard_links').select('*').eq('org_id', orgId);
+  if (error) {
+    if (/timecard_links|relation|schema cache/i.test(error.message || '')) return [];
+    throw error;
+  }
+  return data.map((r) => ({ operatorId: r.operator_id, fileId: r.file_id, fileName: r.file_name || '' }));
+}
+
+export async function setTimecardLink(orgId, operatorId, file) {
+  if (!file) {
+    const { error } = await supabase.from('timecard_links').delete().eq('operator_id', operatorId);
+    if (error) throw error;
+    return;
+  }
+  const { error } = await supabase.from('timecard_links').upsert({
+    operator_id: operatorId, org_id: orgId, file_id: file.fileId, file_name: file.name || null,
+  }, { onConflict: 'operator_id' });
+  if (error) throw error;
+}
+
+export async function listTimecardDays(orgId, { since = null } = {}) {
+  let q = supabase.from('timecard_days').select('*').eq('org_id', orgId);
+  if (since) q = q.gte('work_date', since);
+  const { data, error } = await q.order('work_date', { ascending: false }).limit(2000);
+  if (error) {
+    if (/timecard_days|relation|schema cache/i.test(error.message || '')) return [];
+    throw error;
+  }
+  return data.map((r) => ({ operatorId: r.operator_id, date: r.work_date, status: r.status, message: r.message || '', hours: r.hours == null ? null : Number(r.hours), syncedAt: r.synced_at }));
+}
+
+// push days to the pay logs. days: [{ operatorId, date }]. The function sends
+// each whole day (all of that person's hours that date), so it is idempotent.
+export const pushTimecards = (days) => invokeFn('timecard-push', { days });
+// staff: every day since a date, for everyone linked (the "catch up" button)
+export const pushTimecardsSince = (since) => invokeFn('timecard-push', { since });
+// staff: the pay logs the Apps Script can see — to link people to their sheet
+export const listPayLogs = () => invokeFn('timecard-push', { action: 'list' });

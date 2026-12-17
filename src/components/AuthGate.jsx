@@ -1,3 +1,4 @@
+import { BRAND } from '../brand/index.js';
 import { useState, useEffect, createContext, useContext } from 'react';
 import { supabase, isConfigured, signIn, signUp, signOut, getSession, onAuthChange, updatePassword, requestPasswordReset, fetchMembership, redeemInvite, inviteInfo, requestBeta, isPlatformAdmin, sendWelcomeEmail, getMyResident } from '../lib/backend/supabase.js';
 import { Mark, BrandLockup, IcGear, IcLogout, IcWrench, IcChart, IcBuilding, IcX, IcCheck, IcChevron, IcMapPin, IcMic, IcReceipt, IcShield } from './ui.jsx';
@@ -283,6 +284,7 @@ const BRANDS = {
   office: { chip: 'office', Icon: IcChart, tagline: 'The whole operation, around the clock.' },
   crew: { chip: 'crew', Icon: IcWrench, tagline: 'Clock in. Get your orders. Snap your receipts.' },
   community: { chip: 'community', Icon: IcBuilding, tagline: 'Your building, in your pocket.' },
+  field: { chip: 'field', Icon: IcWrench, tagline: BRAND.tagline },
 };
 // top-level product cards (the main page). Ordered as the ladder:
 // Pro (operators) → Enterprise (commercial estates) → Community (tenants).
@@ -477,6 +479,8 @@ function Login({ invite, notice }) {
   const reset = () => { localStorage.removeItem('caliper_product'); localStorage.removeItem('caliper_portal'); setProduct(null); setPortal(null); };
   const backToProducts = () => { localStorage.removeItem('caliper_product'); localStorage.removeItem('caliper_portal'); setPortal(null); setProduct(null); };
 
+  // a white-label app has one door: its own sign-in, no Round24 funnel or portals
+  if (BRAND.whiteLabel) return <LoginForm notice={notice} brand="field" invite={invite} />;
   if (beta) return <BetaRequest onBack={() => setBeta(false)} />;
   if (resolving) return (
     <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', color: 'var(--text-faint)', fontFamily: 'var(--font)', fontSize: 13, fontWeight: 700 }}>
@@ -711,10 +715,12 @@ function LoginForm({ brand, onSwitch, onBeta, invite, switchLabel, community = f
       <div style={{ width: '100%', maxWidth: 360 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'center', marginBottom: 8 }}>
           <BrandLockup />
-          <span className="chip" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <b.Icon width={12} height={12} />
-            {b.chip}
-          </span>
+          {!BRAND.whiteLabel && (
+            <span className="chip" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <b.Icon width={12} height={12} />
+              {b.chip}
+            </span>
+          )}
         </div>
         <p style={{ textAlign: 'center', color: 'var(--text-dim)', fontSize: 13, marginBottom: 20 }}>{b.tagline}</p>
 
@@ -754,7 +760,9 @@ function LoginForm({ brand, onSwitch, onBeta, invite, switchLabel, community = f
           <a onClick={() => { setMode(isSignup ? 'signin' : 'signup'); setErr(null); }} style={{ color: 'var(--info)', cursor: 'pointer', fontSize: 13.5, fontWeight: 600 }}>
             {isSignup ? 'Already have an account? Sign in' : community ? 'New here? Create your account' : 'Have an invite? Create your account'}
           </a>
-          {community ? (
+          {BRAND.whiteLabel && BRAND.loginNote ? (
+            <span className="note" style={{ margin: 0 }}>{BRAND.loginNote}</span>
+          ) : community ? (
             <span className="note" style={{ margin: 0 }}>Joining a building? Open the link your management office shared.</span>
           ) : onBeta && (
             <span className="note" style={{ margin: 0 }}>
@@ -764,17 +772,21 @@ function LoginForm({ brand, onSwitch, onBeta, invite, switchLabel, community = f
         </div>
 
         {/* secondary: wrong persona */}
-        <div style={{ borderTop: '1px solid var(--line)', margin: '16px 0 0' }} />
-        <p className="note" style={{ textAlign: 'center', marginTop: 12 }}>
-          <a onClick={onSwitch} style={{ color: 'var(--text-dim)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            {switchLabel || 'Switch portal'}
-            <IcChevron width={12} height={12} />
-          </a>
-        </p>
+        {onSwitch && (
+          <>
+            <div style={{ borderTop: '1px solid var(--line)', margin: '16px 0 0' }} />
+            <p className="note" style={{ textAlign: 'center', marginTop: 12 }}>
+              <a onClick={onSwitch} style={{ color: 'var(--text-dim)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                {switchLabel || 'Switch portal'}
+                <IcChevron width={12} height={12} />
+              </a>
+            </p>
+          </>
+        )}
 
         {/* fine print: trust + legal, one muted line */}
         <p className="note" style={{ textAlign: 'center', marginTop: 14, color: 'var(--text-faint)', fontSize: 11 }}>
-          🔒 AES-256 encrypted · row-level security
+          🔒 AES-256 encrypted · row-level security{BRAND.whiteLabel && BRAND.poweredBy ? ' · powered by Round24' : ''}
           <br />
           <a href="/legal/terms.html" target="_blank" rel="noopener noreferrer" style={{ color: 'inherit' }}>Terms</a>
           {'  ·  '}
