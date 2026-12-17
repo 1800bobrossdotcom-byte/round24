@@ -30,6 +30,9 @@ link to round24.app instead of another company's skin.
   P&L and the commercial side of Round24 are left out.
 - evolution24.net's palette (paper, ink, bronze), Manrope (self-hosted, OFL), the Evolution24
   logo, light by default. A quiet "powered by Round24" in the sign-in fine print.
+- Sign-in: **Continue with Google** for @evolution24.net accounts, a password one tap away
+  (`signIn` in the brand). Installs from the browser as *Evolution24 Field*, with an Android
+  adaptive icon and home-screen shortcuts, and starts offline.
 
 ## Deploying it at field.evolution24.net
 
@@ -43,8 +46,13 @@ link to round24.app instead of another company's skin.
 5. Supabase → Edge Functions → Secrets: `ALLOWED_ORIGINS=https://field.evolution24.net`, so the
    functions the app calls (receipt OCR, timecards, Rent Manager pulls, email, stock check, chat
    summary, getdek) accept it as an origin.
-6. Invite people from the field app (Access): invite links use the address they are made on, so
-   they land on field.evolution24.net.
+6. Google sign-in: create the OAuth client and turn on the Google provider, then apply
+   `0060_domain_signin.sql` (docs/GOOGLE-SIGNIN.md). From then on anyone with an @evolution24.net
+   Google account joins as crew on first sign-in.
+7. Send the team **field.evolution24.net/install**: it shows each phone how to add the app to the
+   home screen, and works before signing in. Invites (Access) are still there for office staff
+   who aren't on Google; invite links use the address they are made on, so they land on
+   field.evolution24.net.
 
 `vercel.json` is shared; its CSP allows the self-hosted fonts (`font-src 'self'`).
 

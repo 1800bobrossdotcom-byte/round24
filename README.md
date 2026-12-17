@@ -35,7 +35,8 @@ npm run preview
 ## Architecture notes
 - `src/styles/tokens.css` — the ONLY place colors live. Whitelabel theming =
   a brand's token overrides on top (`src/brand/`, setup: `docs/WHITELABEL.md`;
-  `VITE_BRAND=evolution24 npm run build` is the Evolution24 Field app). Carries the brand language: black surface,
+  `VITE_BRAND=evolution24 npm run build` is the Evolution24 Field app; its Google
+  sign-in and install page: `docs/GOOGLE-SIGNIN.md`). Carries the brand language: black surface,
   black and white only, IBM Plex Mono for all data, Barlow Condensed caps, corner brackets, scanline, glitch-settle.
 - `src/lib/rollups.js` — the query spine. Every view (tech / property / unit /
   period at day–year grain) is one reduce over the same timer set. Allocation

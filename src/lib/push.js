@@ -6,6 +6,8 @@
 // app quietly falls back to in-app + local system notifications.
 // ============================================================
 
+import { BRAND } from '../brand/index.js';
+
 export const VAPID_PUBLIC_KEY = (import.meta.env.VITE_VAPID_PUBLIC_KEY || '').trim();
 export const pushConfigured = () => VAPID_PUBLIC_KEY.length > 0;
 export const pushSupported = () => typeof window !== 'undefined'
@@ -20,9 +22,16 @@ export function urlBase64ToUint8Array(base64) {
   return out;
 }
 
+// a white-label build tells the worker its brand, so notifications carry its
+// own name and icon (round24 keeps the plain URL: no re-registration churn)
+export function serviceWorkerUrl(brand) {
+  if (!brand || !brand.whiteLabel) return '/sw.js';
+  return `/sw.js?brand=${encodeURIComponent(brand.id)}&name=${encodeURIComponent(brand.shortName || brand.appName || '')}`;
+}
+
 export async function registerServiceWorker() {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
-  try { return await navigator.serviceWorker.register('/sw.js', { scope: '/' }); }
+  try { return await navigator.serviceWorker.register(serviceWorkerUrl(BRAND), { scope: '/' }); }
   catch { return null; }
 }
 

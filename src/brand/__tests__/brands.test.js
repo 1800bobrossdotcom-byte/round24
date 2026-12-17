@@ -65,6 +65,17 @@ describe('brandManifest + the baked HTML', () => {
     expect(m.short_name).toBe('E24 Field');
     expect(m.icons.every((i) => i.src.startsWith('/brands/evolution24/'))).toBe(true);
   });
+  it('evolution24 has an Android adaptive icon and home-screen shortcuts', () => {
+    const m = brandManifest(BRANDS.evolution24);
+    expect(m.icons.some((i) => i.purpose === 'maskable' && i.sizes === '512x512')).toBe(true);
+    expect(m.icons.filter((i) => i.purpose === 'any').map((i) => i.sizes)).toEqual(['192x192', '512x512']);
+    expect(m.shortcuts.map((x) => x.url)).toEqual(['/#pur', '/#field', '/#timesheet']);
+    expect(m.display).toBe('standalone');
+  });
+  it('evolution24 signs in with Google on its own domain', () => {
+    expect(BRANDS.evolution24.signIn).toMatchObject({ google: true, domain: 'evolution24.net' });
+    expect(BRANDS.round24.signIn).toBeUndefined();
+  });
   it('rewrites title, icons, install name and manifest in index.html', () => {
     const html = readFileSync(new URL('../../../index.html', import.meta.url), 'utf8');
     expect(brandHtml(html, BRANDS.round24)).toBe(html);

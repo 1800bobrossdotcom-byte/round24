@@ -38,8 +38,12 @@ export const BRANDS = {
     title: 'Evolution24 Field — receipts, hours and work orders',
     description: 'Evolution24 Properties’ field app: snap receipts, log hours to your timecard, and work your orders.',
     tagline: 'Receipts, hours and work orders, from the field.',
-    loginNote: 'Your Evolution24 office sends the invite. Lost it? Ask the office for a new one.',
+    loginNote: 'Trouble signing in? Ask the Evolution24 office.',
     hosts: ['field.evolution24.net'],
+    // the team signs in with their Google Workspace account; anyone on the
+    // domain joins as crew (0060_domain_signin.sql). Office people who aren't
+    // on Google can still use a password, one tap away.
+    signIn: { google: true, domain: 'evolution24.net', password: 'secondary' },
     // the workspace this brand is for; a person signed in to another one sees
     // a plain notice instead of someone else's skin (see App.jsx)
     orgId: '10233d8a-0d9b-4f7d-9df7-65ef915c36f3',
@@ -50,7 +54,14 @@ export const BRANDS = {
       apple: '/brands/evolution24/apple-touch-icon.png',
       icon192: '/brands/evolution24/icon-192.png',
       icon512: '/brands/evolution24/icon-512.png',
+      maskable: '/brands/evolution24/icon-maskable-512.png',   // art inside Android's safe circle
     },
+    // long-press the home-screen icon (Android, desktop): straight to a tab
+    shortcuts: [
+      { name: 'Receipts', url: '/#pur' },
+      { name: 'Timer', url: '/#field' },
+      { name: 'Timesheet', url: '/#timesheet' },
+    ],
     poweredBy: true,
     defaultTheme: 'light',
     themeColor: { light: '#f4f1ea', dark: '#151613' },
@@ -141,6 +152,8 @@ export function brandManifest(brand) {
     icons: [
       { src: b.icons.icon192, sizes: '192x192', type: 'image/png', purpose: 'any' },
       { src: b.icons.icon512, sizes: '512x512', type: 'image/png', purpose: 'any' },
+      ...(b.icons.maskable ? [{ src: b.icons.maskable, sizes: '512x512', type: 'image/png', purpose: 'maskable' }] : []),
     ],
+    ...(b.shortcuts?.length ? { shortcuts: b.shortcuts.map((x) => ({ name: x.name, short_name: x.short_name || x.name, url: x.url })) } : {}),
   };
 }

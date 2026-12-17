@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { AuthGate, SignOutButton, AccountButton, useAuth } from './components/AuthGate.jsx';
+import { InstallPage } from './components/InstallApp.jsx';
 import TopStrip from './components/TopStrip.jsx';
 import { useStore } from './lib/store.js';
 import OrgLogo from './components/OrgLogo.jsx';
@@ -432,6 +433,8 @@ export default function App() {
   // public resident request form: round24.app/?request=<orgId>[&b=<building>]
   // renders unauthenticated, before the login gate — residents have no account.
   const params = new URLSearchParams(window.location.search);
+  // /install: how to put the app on a phone, readable before signing in
+  if (window.location.pathname.replace(/\/+$/, '') === '/install') return <InstallPage />;
   const reqOrg = params.get('request');
   if (reqOrg) return <ResidentRequest orgId={reqOrg} building={params.get('b') || ''} />;
   // Round24 Community: round24.app/?join=<orgId>[&b=…] — resident signup +

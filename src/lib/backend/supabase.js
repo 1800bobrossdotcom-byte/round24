@@ -120,6 +120,26 @@ export async function signIn(email, password) {
   return data.user;
 }
 
+// Google sign-in (white-label builds): `domain` asks Google to show only that
+// Workspace's accounts. It is a hint, not a lock: join_by_email_domain() is
+// what decides who gets a seat (a verified Google address on a claimed domain).
+export async function signInWithGoogle({ domain } = {}) {
+  const redirectTo = `${window.location.origin}/`;
+  const queryParams = { prompt: 'select_account' };
+  if (domain) queryParams.hd = domain;
+  const { error } = await supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo, queryParams } });
+  if (error) throw error;   // on success the browser is already on its way to Google
+}
+
+// a signed-in person with no workspace: join the one that claims their email
+// domain, if any (see 0060_domain_signin.sql). Null when the address doesn't qualify.
+export async function joinByEmailDomain() {
+  const { data, error } = await supabase.rpc('join_by_email_domain');
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : data;
+  return row ? { orgId: row.org_id, role: row.role } : null;
+}
+
 export async function signUp(email, password) {
   const { data, error } = await supabase.auth.signUp({ email, password });
   if (error) throw error;

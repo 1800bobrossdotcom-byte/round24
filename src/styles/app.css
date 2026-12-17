@@ -1371,3 +1371,19 @@ input:focus, select:focus, textarea:focus { outline: 1px solid var(--text); outl
   .rc-filters { grid-template-columns: 1fr 1fr; }
 }
 .row > .rc-side { flex: 1; }
+
+/* Google sign-in (white-label login): Google's light button, whatever the theme */
+.btn.google-btn { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%;
+  background: #fff; color: #1f1f1f; border: 1px solid #747775; font-family: 'Roboto', var(--font); font-weight: 600;
+  text-transform: none; letter-spacing: 0; font-size: 15px; min-height: 48px; }
+.btn.google-btn:hover:not(:disabled) { background: #f8f9fa; }
+.btn.google-btn:disabled { opacity: .7; }
+.or-rule { display: flex; align-items: center; gap: 10px; margin: 18px 0 14px; color: var(--text-faint); font-size: 12px; }
+.or-rule::before, .or-rule::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
+
+/* install the app: login offer + steps */
+.install-offer { margin-top: 18px; display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+.install-offer .btn { width: 100%; }
+.install-steps { margin: 10px 0 0; padding-left: 20px; font-size: 13.5px; line-height: 1.55; color: var(--text-dim); text-align: left; }
+.install-steps li + li { margin-top: 6px; }
+.install-steps b { color: var(--text); }

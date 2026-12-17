@@ -8,6 +8,8 @@ import {
 } from '../lib/backend/supabase.js';
 import { IcGear, IcCheck, IcX, IcLogout, IcDoc, IcClip, IcMic } from '../components/ui.jsx';
 import VoiceCommandGuide from '../components/VoiceCommandGuide.jsx';
+import { InstallApp } from '../components/InstallApp.jsx';
+import { isStandalone } from '../lib/install.js';
 
 const inputStyle = {
   width: '100%', background: 'var(--surface-2)', border: '1px solid var(--line)',
@@ -87,6 +89,10 @@ export default function Settings({ store }) {
           <span className="field-label">Notifications</span>
           <BrowserNotifRow />
         </div>
+        <div className="card" style={{ marginBottom: 'var(--gap)' }}>
+          <span className="field-label">Install the app</span>
+          <InstallApp />
+        </div>
         <div className="card">
           <span className="field-label"><IcMic width={12} height={12} /> Voice commands · hands-free</span>
           <VoiceCommandGuide />
@@ -106,6 +112,13 @@ export default function Settings({ store }) {
         <div><h1>Settings</h1><p>Your profile, security, and preferences</p></div>
         {msg && <span className="chip" style={{ color: 'var(--money)' }}><IcCheck width={12} height={12} /> {msg}</span>}
       </div>
+
+      {!isStandalone() && (
+        <div className="card" style={{ marginBottom: 'var(--gap)' }}>
+          <span className="field-label">Install the app</span>
+          <InstallApp />
+        </div>
+      )}
 
       {/* profile */}
       <div className="card" style={{ marginBottom: 'var(--gap)' }}>
